@@ -94,4 +94,33 @@ struct SessionListIndexTests {
         }
         #expect(retained == nil)
     }
+
+    @Test func projectWindowUsageFiltersAndSortsByTokensAndCost() throws {
+        let rows = try [
+            row("recent-small", host: "h1", tokens: 100),
+            row("older-costly", host: "h2", tokens: 50),
+            row("older-tokens", host: "h3", tokens: 500),
+            row("outside-window", host: "h4", tokens: 9999)
+        ]
+        let view = SessionListProjection(rows)
+        var filter = SessionListIndex.Filter()
+        filter.windowUsage = [
+            "recent-small": SessionWindowUsage(tokens: 100, costUSD: 0.2, events: 1),
+            "older-costly": SessionWindowUsage(tokens: 50, costUSD: 2.5, events: 1),
+            "older-tokens": SessionWindowUsage(tokens: 500, costUSD: nil, events: 1)
+        ]
+        filter.restrictToWindow = true
+
+        let byRecent = view.results(filter)
+        #expect(byRecent.projects.map(\.id.host) == ["h1", "h2", "h3"])
+        #expect(byRecent.tokens == 650)
+        #expect(byRecent.costUSD == 2.7)
+        #expect(byRecent.hiddenCount == 0)
+
+        filter.projectSort = .tokens
+        #expect(view.results(filter).projects.map(\.id.host) == ["h3", "h1", "h2"])
+
+        filter.projectSort = .cost
+        #expect(view.results(filter).projects.map(\.id.host) == ["h2", "h1", "h3"])
+    }
 }

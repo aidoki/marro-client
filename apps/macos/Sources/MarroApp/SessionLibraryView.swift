@@ -52,6 +52,12 @@ struct SessionLibraryView: View {
     @AppStorage("hideSmartGroupSessions") private var hideGrouped = false
     @State private var groupedIDs: Set<String>?
     @State private var byTokens = false
+    @State private var projectWindow: ProjectUsageWindow = .all
+    @State private var activeWindow: ProjectUsageWindow = .all
+    @State private var projectSort: ProjectSortOrder = .recent
+    @State private var windowUsageCache: [ProjectUsageWindow: [String: SessionWindowUsage]] = [:]
+    @State private var lastWindowRefresh = 0
+    @State private var loadingWindowUsage = false
     @State private var refresh = 0
 
     @State private var origin = SessionOriginFilter.read()
@@ -59,6 +65,9 @@ struct SessionLibraryView: View {
     private var hidingGroups: Bool { tab == .sessions && hideGrouped }
     private var ready: Bool { hasData && (!hidingGroups || groupedIDs != nil) }
     private var project: ProjectKey? { tab == .projects ? selectedProject : nil }
+    private var activeWindowUsage: [String: SessionWindowUsage]? {
+        tab == .projects ? windowUsageCache[activeWindow] : nil
+    }
 
     private var results: SessionListIndex.Results {
         var filter = SessionListIndex.Filter()
@@ -71,6 +80,11 @@ struct SessionLibraryView: View {
         filter.excludePaths = excludePaths
         if hidingGroups, let groupedIDs { filter.groupedIDs = groupedIDs }
         filter.byTokens = byTokens
+        if tab == .projects {
+            filter.windowUsage = windowUsageCache[activeWindow]
+            filter.restrictToWindow = activeWindow != .all && filter.windowUsage != nil
+            filter.projectSort = projectSort
+        }
         return projection.results(filter)
     }
 
@@ -202,6 +216,32 @@ struct SessionLibraryView: View {
             }
             loading = false
         }
+        .task(id: "\(tab == .projects)-\(projectWindow.rawValue)-\(refresh)") {
+            guard tab == .projects else { return }
+            let manual = lastWindowRefresh != refresh
+            if manual {
+                lastWindowRefresh = refresh
+                windowUsageCache.removeAll()
+            }
+            let target = projectWindow
+            if target != .hour, windowUsageCache[target] != nil {
+                activeWindow = target
+                return
+            }
+            if target == .all {
+                activeWindow = .all
+            }
+            loadingWindowUsage = true
+            defer { loadingWindowUsage = false }
+            do {
+                let usage = try await client.sessionWindowUsage(window: target)
+                try Task.checkCancellation()
+                windowUsageCache[target] = usage
+                activeWindow = target
+            } catch {
+                if Task.isCancelled { return }
+            }
+        }
     }
 
     private func loadGroupedIDs(_ visibility: SessionVisibility) async throws -> Set<String> {
@@ -225,10 +265,46 @@ struct SessionLibraryView: View {
         exportPlan = ProjectSessionExport(host: project.host, path: project.path, visible: values.map(\.session), library: rows)
     }
 
+    private func projectSummary(projects: Int, sessions: Int, tokens: Int64?, costUSD: Double?) -> String {
+        if let costUSD {
+            return L("%@ 个项目 · %@ 个会话 · %@ Token · %@", projects, sessions, MarroFormat.tokens(tokens), MarroFormat.usd(costUSD))
+        }
+        if tokens != nil {
+            return L("%@ 个项目 · %@ 个会话 · %@ Token", projects, sessions, MarroFormat.tokens(tokens))
+        }
+        return L("%@ 个项目 · %@ 个会话", projects, sessions)
+    }
+
+    private func projectMetrics(_ project: SessionListIndex.Project) -> String {
+        if activeWindowUsage != nil {
+            return L("%@ 会话 · %@ Token · %@", project.sessions.count, MarroFormat.tokens(project.tokens), MarroFormat.usd(project.costUSD))
+        }
+        return L("%@ 会话 · %@ Token", project.sessions.count, MarroFormat.tokens(project.tokens))
+    }
+
     @ViewBuilder private func content(_ result: SessionListIndex.Results) -> some View {
         if tab == .projects && selectedProject == nil {
             let projects = result.projects
-            Text(L("%@ 个项目 · %@ 个会话", projects.count, result.sessions.count)).foregroundStyle(.secondary)
+            HStack {
+                Text(projectSummary(projects: projects.count, sessions: result.sessions.count,
+                                    tokens: result.tokens, costUSD: result.costUSD))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                if loadingWindowUsage {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer()
+                Picker(L("时间窗口"), selection: $projectWindow) {
+                    ForEach(ProjectUsageWindow.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }.frame(width: 155)
+                Picker(L("排序"), selection: $projectSort) {
+                    ForEach(ProjectSortOrder.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }.frame(width: 155)
+            }
             LibraryRows(projects) { project in
                 Button {
                     selectedProject = project.id
@@ -242,9 +318,9 @@ struct SessionLibraryView: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing) {
-                            Text(L("%@ 会话 · %@ Token", project.sessions.count, MarroFormat.tokens(project.tokens)))
+                            Text(projectMetrics(project))
                             Text(MarroFormat.relativeTime(fromUnixMs: project.sessions.first?.session.Updated)).foregroundStyle(.secondary)
-                        }.font(.caption)
+                        }.font(.caption).monospacedDigit()
                         Image(systemName: "chevron.forward").foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 5).contentShape(Rectangle())
@@ -286,7 +362,8 @@ struct SessionLibraryView: View {
             }
             LibraryRows(visible) { item in
                 Button { open(item.id) } label: {
-                    SessionListRow(session: item.session, tokens: item.tokens)
+                    let tokens = activeWindowUsage?[item.id]?.tokens ?? item.tokens
+                    SessionListRow(session: item.session, tokens: tokens)
                 }.buttonStyle(.plain)
                 .contextMenu {
                     if item.session.Hidden != true && !item.session.Project.isEmpty {

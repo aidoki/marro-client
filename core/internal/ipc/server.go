@@ -99,6 +99,7 @@ func NewServer(store *index.Store, tl *timeline.Engine, br *briefing.Generator, 
 	mux.HandleFunc("GET /v1/search", s.handleSearch)
 	mux.HandleFunc("GET /v1/sessions", s.handleLibrary)
 	mux.HandleFunc("POST /v1/sessions", s.handleGroupLibrary)
+	mux.HandleFunc("GET /v1/sessions/usage", s.handleSessionWindowUsage)
 	mux.HandleFunc("GET /v1/insights", s.handleInsights)
 	mux.HandleFunc("GET /v1/sessions/{id}/analysis", s.handleAnalysis)
 	mux.HandleFunc("GET /v1/sessions/{id}", s.handleSession)

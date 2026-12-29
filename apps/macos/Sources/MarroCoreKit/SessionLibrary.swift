@@ -31,9 +31,65 @@ public struct SessionUsage: Codable, Identifiable, Sendable {
     public var id: String { self.ID }
 }
 
+public struct SessionWindowUsage: Equatable, Decodable, Sendable {
+    public let tokens: Int64?
+    public let costUSD: Double?
+    public let events: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case tokens
+        case costUSD = "cost_usd"
+        case events
+    }
+
+    public init(tokens: Int64? = nil, costUSD: Double? = nil, events: Int64 = 0) {
+        self.tokens = tokens
+        self.costUSD = costUSD
+        self.events = events
+    }
+}
+
+public enum ProjectUsageWindow: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case all = "all"
+    case hour = "1h"
+    case today = "1d"
+    case week = "7d"
+    case month = "30d"
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .all: L("全部")
+        case .hour: L("近 1 小时")
+        case .today: L("今天")
+        case .week: L("7 天")
+        case .month: L("30 天")
+        }
+    }
+}
+
+public enum ProjectSortOrder: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case recent
+    case tokens
+    case cost
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .recent: L("最近更新")
+        case .tokens: L("Token 用量")
+        case .cost: L("估算费用")
+        }
+    }
+}
+
 extension UnixSocketClient {
     public func sessionLibrary(visibility: SessionVisibility = .read()) async throws -> [SessionListing] {
         try await get([SessionListing].self, path: visibility.applying(to: "/v1/sessions"))
+    }
+
+    public func sessionWindowUsage(window: ProjectUsageWindow) async throws -> [String: SessionWindowUsage] {
+        try await get([String: SessionWindowUsage].self, path: "/v1/sessions/usage?window=\(window.rawValue)")
     }
 
     public func usageEvents(id: String) async throws -> [SessionUsage] {

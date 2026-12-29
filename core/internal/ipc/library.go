@@ -28,6 +28,22 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rows)
 }
 
+func (s *Server) handleSessionWindowUsage(w http.ResponseWriter, r *http.Request) {
+	window := r.URL.Query().Get("window")
+	switch window {
+	case "", "all", "1h", "1d", "7d", "30d":
+	default:
+		http.Error(w, "invalid window", http.StatusBadRequest)
+		return
+	}
+	usage, err := s.snapshot.SessionWindowUsage(r.Context(), window)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, usage)
+}
+
 func (s *Server) handleAnalysis(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.store.SessionUsage(r.Context(), r.PathValue("id"))
 	if err != nil {

@@ -92,6 +92,9 @@ final class WorkspaceWindowController: NSObject, NSWindowDelegate {
 
     func reopen() {
         guard let window else { open(tab: .usage); return }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -147,6 +150,9 @@ final class WorkspaceWindowController: NSObject, NSWindowDelegate {
         win.setFrameAutosaveName(Self.frameName)
         self.router = newRouter
         self.window = win
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -157,6 +163,12 @@ final class WorkspaceWindowController: NSObject, NSWindowDelegate {
         window?.contentViewController = nil
         window = nil
         router = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window == nil else { return }
+            if NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
     }
 }
 
