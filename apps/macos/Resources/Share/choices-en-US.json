@@ -1,0 +1,136 @@
+{
+  "formatLabel": "Image size",
+  "formats": [
+    {
+      "id": "original",
+      "width": 1200,
+      "height": 1900,
+      "label": "Original"
+    },
+    {
+      "id": "compact",
+      "width": 1200,
+      "label": "Compact · Auto height"
+    },
+    {
+      "id": "inline",
+      "width": 1200,
+      "label": "Side by side · Auto height"
+    },
+    {
+      "id": "portrait",
+      "width": 1200,
+      "height": 1600,
+      "label": "Xiaohongshu 3:4"
+    },
+    {
+      "id": "square",
+      "width": 1200,
+      "height": 1200,
+      "label": "Square 1:1"
+    },
+    {
+      "id": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "label": "X (Twitter) 16:9"
+    }
+  ],
+  "styles": [
+    {
+      "id": "classic",
+      "label": "Deep report",
+      "art": null
+    },
+    {
+      "id": "relaxed",
+      "label": "Slow journal",
+      "art": null
+    },
+    {
+      "id": "bright",
+      "label": "Full energy",
+      "art": null
+    },
+    {
+      "id": "cute",
+      "label": "Candy diary",
+      "art": null
+    },
+    {
+      "id": "scifi",
+      "label": "Mission control",
+      "art": null
+    },
+    {
+      "id": "whale",
+      "label": "Whale girl",
+      "art": "deepseek"
+    },
+    {
+      "id": "claude",
+      "label": "Claude girl",
+      "art": "claude"
+    },
+    {
+      "id": "openai",
+      "label": "White dragon studio",
+      "art": "openai"
+    },
+    {
+      "id": "office",
+      "label": "Office grind",
+      "art": null
+    }
+  ],
+  "characters": [
+    {
+      "id": "auto",
+      "label": "Match template"
+    },
+    {
+      "id": "none",
+      "label": "None"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI / GPT dragon"
+    },
+    {
+      "id": "claude",
+      "label": "Claude scholar"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek whale"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini cat"
+    },
+    {
+      "id": "glm",
+      "label": "GLM fox"
+    },
+    {
+      "id": "doubao",
+      "label": "Doubao"
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen fan bearer"
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi moonlight"
+    },
+    {
+      "id": "grok",
+      "label": "Grok vampire"
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax director"
+    }
+  ]
+}

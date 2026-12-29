@@ -1,0 +1,32 @@
+[settings]
+auto_install = false
+
+[tools]
+go = "1.27.3"
+
+[tasks."app:build"]
+description = "Build and verify the native macOS app and disk image"
+run = "make dmg && make verify"
+
+[tasks."app:verify"]
+description = "Check the app signature, version, native renderer and disk image"
+run = 'make verify && hdiutil verify "apps/macos/dist/Marro-$(cat VERSION).dmg"'
+
+[tasks."app:doctor"]
+description = "Check local macOS build tools"
+run = "xcode-select -p && swift --version && go version && command -v codesign && command -v hdiutil"
+
+[tasks."check:fast"]
+run = "make check-fast"
+
+[tasks."check:go"]
+run = "make check-go"
+
+[tasks."check:native"]
+run = "make check-native"
+
+[tasks."check:share"]
+run = "make check-share"
+
+[tasks."check:all"]
+run = "make check"

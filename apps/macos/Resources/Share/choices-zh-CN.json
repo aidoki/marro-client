@@ -1,0 +1,136 @@
+{
+  "formatLabel": "图片规格",
+  "formats": [
+    {
+      "id": "original",
+      "width": 1200,
+      "height": 1900,
+      "label": "原始长图"
+    },
+    {
+      "id": "compact",
+      "width": 1200,
+      "label": "紧凑长图 · 自适应"
+    },
+    {
+      "id": "inline",
+      "width": 1200,
+      "label": "紧凑并排 · 自适应"
+    },
+    {
+      "id": "portrait",
+      "width": 1200,
+      "height": 1600,
+      "label": "小红书 3:4"
+    },
+    {
+      "id": "square",
+      "width": 1200,
+      "height": 1200,
+      "label": "正方形 1:1"
+    },
+    {
+      "id": "landscape",
+      "width": 1920,
+      "height": 1080,
+      "label": "X（推特）16:9"
+    }
+  ],
+  "styles": [
+    {
+      "id": "classic",
+      "label": "深海报告",
+      "art": null
+    },
+    {
+      "id": "relaxed",
+      "label": "松弛手记",
+      "art": null
+    },
+    {
+      "id": "bright",
+      "label": "高能多巴胺",
+      "art": null
+    },
+    {
+      "id": "cute",
+      "label": "软糖日记",
+      "art": null
+    },
+    {
+      "id": "scifi",
+      "label": "星际控制台",
+      "art": null
+    },
+    {
+      "id": "whale",
+      "label": "鲸鱼娘",
+      "art": "deepseek"
+    },
+    {
+      "id": "claude",
+      "label": "Claude 娘",
+      "art": "claude"
+    },
+    {
+      "id": "openai",
+      "label": "白龙工作室",
+      "art": "openai"
+    },
+    {
+      "id": "office",
+      "label": "牛马打工报",
+      "art": null
+    }
+  ],
+  "characters": [
+    {
+      "id": "auto",
+      "label": "跟随模板"
+    },
+    {
+      "id": "none",
+      "label": "不显示"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI / GPT 白龙娘"
+    },
+    {
+      "id": "claude",
+      "label": "Claude 娘"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek 大肥鱼"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini 猫娘"
+    },
+    {
+      "id": "glm",
+      "label": "GLM 狐娘"
+    },
+    {
+      "id": "doubao",
+      "label": "豆包"
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen 扇娘"
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi 月光娘"
+    },
+    {
+      "id": "grok",
+      "label": "Grok 吸血鬼娘"
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax 导演娘"
+    }
+  ]
+}

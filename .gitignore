@@ -1,0 +1,35 @@
+# macOS and editors
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Swift, Go and local builds
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+build/
+dist/
+*.test
+coverage.out
+
+# Local data, settings and signing material
+.marro/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.p8
+*.mobileprovision
+*.keychain-db
+mise.local.toml
+*.log
+.cache/
+__pycache__/
+.venv/

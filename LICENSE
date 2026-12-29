@@ -1,0 +1,28 @@
+Marro Client Proprietary License Notice
+
+Copyright (c) 2026 AIDoki. All rights reserved.
+
+Official builds
+
+You may use official builds of Marro Client free of charge on personal or
+work devices under the Marro Terms of Service. These terms govern use of
+the application and grant no source code license.
+
+https://marro.aidoki.com/terms
+
+Source code and other materials
+
+This notice grants no license to use, copy, modify, publish, host, distribute,
+sublicense, or sell AIDoki's source code, documentation, artwork, or other
+materials in this repository. Materials that AIDoki has not made public
+remain confidential. No trademark rights are granted.
+
+This notice does not limit rights under applicable law, existing licenses,
+separate written agreements, or the GitHub Terms of Service. For public
+repositories, those terms allow users to view and fork the repository on
+GitHub.
+
+Third-party materials
+
+Third-party software and assets remain subject to their respective terms.
+See apps/macos/Resources/THIRD_PARTY_NOTICES.txt for third-party notices.

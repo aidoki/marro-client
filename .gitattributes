@@ -1,0 +1,24 @@
+* text=auto eol=lf
+
+*.md text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.py text eol=lf
+*.swift text eol=lf
+*.go text eol=lf
+*.sh text eol=lf
+
+# Preserve whitespace in upstream license and copyright texts.
+apps/macos/Resources/THIRD_PARTY_NOTICES.txt whitespace=-blank-at-eol,-space-before-tab linguist-vendored=true
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.pdf binary
