@@ -17,4 +17,6 @@ Use `make app verify` for visual checks. AppKit uses the linked SDK to select co
 
 Set the marketing version in [VERSION](../VERSION). The bundle build number lives in [build-app.sh](../apps/macos/build-app.sh). Settings → General shows both values from the running app’s Info.plist. See [local signing](guides/macos-signing.zh-CN.md) for the optional Keychain service. Build tasks leave the installed application and user data untouched.
 
+The [app updater](subsystems/app-updates.md) accepts signed and notarized release images from the Marro download service. A local verification build alone does not create a distributable update.
+
 The native share renderer uses bundled JSON catalogs, PNG artwork and macOS fonts. [Verification](subsystems/usage-sharing.md) accepts synthetic input and needs no account access.

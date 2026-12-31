@@ -226,6 +226,7 @@ private struct WorkspaceRootView: View {
                     }
                     .listStyle(.sidebar)
                     .scrollContentBackground(.hidden)
+                    UpdateNotice()
                     Divider().padding(.horizontal, 10).padding(.vertical, 4)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
@@ -1217,8 +1218,7 @@ private struct SettingsWorkspaceView: View {
         Form {
             StorageSettings(client: client)
             Section(L("通用")) {
-                LabeledContent(L("Marro 版本"), value: Self.appVersion)
-                    .textSelection(.enabled)
+                UpdateSettings(version: Self.appVersion)
                 LanguagePicker()
                 ReportNotificationToggle()
                 LoginItemToggle()

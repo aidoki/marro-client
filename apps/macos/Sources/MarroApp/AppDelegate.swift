@@ -151,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Present the normal first-run setup before Core discovers folders.
         MCPSharing.shared.start(coreManager)
         coreManager.start()
+        UpdateChecks.shared.schedule()
+        if CommandLine.arguments.contains("--update-restored") { UpdateWindow.shared.show(restored: true) }
         reviewTask = Task.detached(priority: .background) {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(180)) } catch { return }
@@ -192,12 +194,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func languageChanged() {
+        guard !UpdateWindow.shared.installing else { return }
         restartForLanguage = true
         NSApp.terminate(nil)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        UpdateWindow.shared.prepareToQuit()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         statusItem?.menu?.cancelTracking()
+        UpdateChecks.shared.stop()
         reviewTask?.cancel()
         quotaTask?.cancel()
         readinessTask?.cancel()
@@ -240,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return menu
         }
         let app = submenu("Marro")
+        addUpdateItem(to: app)
         app.addItem(withTitle: L("设置…"), action: #selector(openSettings), keyEquivalent: ",").target = self
         app.addItem(withTitle: L("立即同步（本机与远端）"), action: #selector(syncNow), keyEquivalent: "r").target = self
         app.addItem(withTitle: L("退出 Marro"), action: #selector(quit), keyEquivalent: "q").target = self
@@ -318,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             default: sync?.title = L("立即同步（本机与远端）")
             }
         }.store(in: &cancellables)
+        addUpdateItem(to: menu)
         add(L("设置…"), #selector(openSettings), key: ",")
         add(L("退出 Marro"), #selector(quit), key: "q")
         statusItem.menu = menu
@@ -327,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dashboardSize: NSSize {
         let screen = statusItem.button?.window?.screen ?? NSScreen.main
         // Reserve room for the native commands and separators.
-        let available = (screen?.visibleFrame.height ?? 800) - 310
+        let available = (screen?.visibleFrame.height ?? 800) - 335
         let snap = cache.snapshot
         let hosts = max(1, snap.hosts.filter(\.enabled).count)
         let stripHeight: CGFloat
@@ -481,6 +491,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openTimeline() { workspace?.open(tab: .timeline) }
     @objc private func openBriefings() { workspace?.open(tab: .briefings) }
+    private func addUpdateItem(to menu: NSMenu) {
+        let item = menu.addItem(withTitle: L("检查更新…"), action: #selector(checkForUpdates), keyEquivalent: "")
+        item.target = self
+        UpdateChecks.shared.$availableVersion.sink { [weak item] version in
+            item?.badge = version.map { NSMenuItemBadge(string: $0) }
+        }.store(in: &cancellables)
+    }
+
+    @objc private func checkForUpdates() { UpdateWindow.shared.show() }
+
     @objc private func openSettings() {
         settingsRequestedAtLaunch = false
         workspace?.open(tab: .settings)
