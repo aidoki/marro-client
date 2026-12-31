@@ -51,7 +51,7 @@ Marro 会自动查找内置来源。第一次设置工作时间时，会顺带�
 
 | 本机 Core 接口 | 用途 |
 | --- | --- |
-| `GET /v1/sources` | 当前和上一版额外规则、可选格式、SSH 默认目录和配置问题 |
+| `GET /v1/sources` | 当前和上一版额外规则、可选格式、SSH 默认目录、配置问题和本机采集路径。`local_paths` 按监听顺序列出客户端名称 `client` 与绝对路径 `path`，共用同一路径的读取器只列一次 |
 | `POST /v1/sources/validate` | 校验导入文档的结构和能力，不探测目录 |
 | `POST /v1/sources/preview` | 对拟应用的完整额外清单做隔离预览 |
 | `PUT /v1/sources` | 保存完整额外清单并通知采集器 |

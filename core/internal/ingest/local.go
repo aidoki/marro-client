@@ -114,19 +114,38 @@ func (c *Collector) SetOnWatchUpdate(fn func(ctx context.Context)) { c.onWatchUp
 // SetAfterRecordsHook sets a test hook injected inside IngestBatch.
 func (c *Collector) SetAfterRecordsHook(fn func() error) { c.afterRecordsHook = fn }
 
-// Roots returns the effective local directory roots configured on this collector.
-func (c *Collector) Roots() []string {
+type LocalSourcePath struct {
+	Client string `json:"client"`
+	Path   string `json:"path"`
+}
+
+// LocalSourcePaths keeps one entry per watched path, even when multiple
+// readers share a database. The display name belongs to the client, not the reader.
+func (c *Collector) LocalSourcePaths() []LocalSourcePath {
 	roots := c.effectiveRoots()
-	out := make([]string, 0, len(roots))
+	out := make([]LocalSourcePath, 0, len(roots))
 	seen := map[string]bool{}
 	for _, sr := range roots {
 		if sr.Root == "" || seen[sr.Root] {
 			continue
 		}
 		seen[sr.Root] = true
-		out = append(out, sr.Root)
+		client := sr.Agent
+		if sr.Spec != nil {
+			client = sr.Spec.Client
+		}
+		out = append(out, LocalSourcePath{Client: client, Path: sr.Root})
 	}
 	return out
+}
+
+func (c *Collector) Roots() []string {
+	paths := c.LocalSourcePaths()
+	roots := make([]string, len(paths))
+	for i, p := range paths {
+		roots[i] = p.Path
+	}
+	return roots
 }
 
 // SyncAll scans all configured roots grouped by (HostID, Agent) so multiple roots for

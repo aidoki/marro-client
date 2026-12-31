@@ -52,16 +52,23 @@ public struct SourceFormat: Decodable, Identifiable, Sendable {
     public let name: String
 }
 
+public struct LocalSourcePath: Decodable, Sendable {
+    public let client: String
+    public let path: String
+}
+
 public struct SourceSettings: Decodable, Sendable {
     public let catalog: SourceCatalog
     public let previous: SourceCatalog?
     public let formats: [SourceFormat]
     public let defaultAgents: [String: String]
+    public fileprivate(set) var localPaths: [LocalSourcePath]?
     public let problem: String?
 
     enum CodingKeys: String, CodingKey {
         case catalog, previous, formats, problem
         case defaultAgents = "default_agents"
+        case localPaths = "local_paths"
     }
 }
 
@@ -75,7 +82,12 @@ public struct SourcePreview: Decodable, Sendable {
 
 public extension UnixSocketClient {
     func sourceSettings() async throws -> SourceSettings {
-        try await get(SourceSettings.self, path: "/v1/sources")
+        var settings = try await get(SourceSettings.self, path: "/v1/sources")
+        // A separately installed Core may only expose unlabeled watch paths.
+        if settings.localPaths == nil {
+            settings.localPaths = try? await fetchEffectiveRoots().map { LocalSourcePath(client: "", path: $0) }
+        }
+        return settings
     }
 
     func validateSourceDocument(_ data: Data) async throws -> SourceCatalog {

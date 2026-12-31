@@ -2,7 +2,7 @@
 
 ## Source catalog
 
-Core resolves the [built-in catalog](../../core/internal/source/builtin.json), per-agent overrides and explicit additions from `sources.json`. The app gets watch paths from `GET /v1/roots` and the list of folder formats and default SSH paths from `GET /v1/sources`. The first work schedule screen includes a brief folder access notice. Additional controls are collapsed under **Settings → General → Session Sources**.
+Core resolves the [built-in catalog](../../core/internal/source/builtin.json), per-agent overrides and explicit additions from `sources.json`. The app gets watch paths from `GET /v1/roots`. Settings uses `GET /v1/sources` for folder formats, default SSH paths and `local_paths`. Each entry pairs a client name with an absolute path in watch order. Readers that share a database contribute a single entry. The first work schedule screen includes a brief folder access notice. Additional controls are collapsed under **Settings → General → Session Sources**.
 
 A folder can reuse an existing reader. A new JSONL layout can instead use the [declarative mapping example](../examples/session-sources.json). One file represents one full session, up to 64 MiB. Use a stable namespace for copies, stable IDs for events, and either per-event or monotone cumulative usage. Field paths select nested object properties. An independent namespace is for independent session IDs. Use the native reader for a copy of an existing native log.
 

@@ -1181,7 +1181,7 @@
 "请检查来源规则或目录。" = "Check the source rules or folder.";
 "会话来源" = "Session Sources";
 "来源规则无效，已继续使用可用的规则。" = "Some source rules are invalid. Marro is using the last available rules.";
-"查看本机采集目录" = "View local source folders";
+"本机采集路径" = "Local source paths";
 "移除…" = "Remove…";
 "会话格式" = "Session format";
 "添加文件夹…" = "Add Folder…";

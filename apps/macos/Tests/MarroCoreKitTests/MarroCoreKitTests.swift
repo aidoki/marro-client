@@ -576,6 +576,10 @@ struct MarroCoreKitTests {
         #expect(ready == true)
         let effectiveRoots = try await client.fetchEffectiveRoots()
         #expect(effectiveRoots.contains(agyRoot.path))
+        let initialSettings = try await client.sourceSettings()
+        let paths = try #require(initialSettings.localPaths)
+        #expect(paths.map(\.path) == effectiveRoots)
+        #expect(paths.contains { $0.path == agyRoot.path && $0.client == "Antigravity" })
 
         // 2. Start SnapshotCache watcher BEFORE writing any session so we verify live atomic reload.
         let liveCache: SnapshotCache = await MainActor.run {
@@ -758,7 +762,9 @@ struct MarroCoreKitTests {
         try await client.saveSources(next)
         let withSource = try await client.fetchEffectiveRoots()
         #expect(withSource.contains(custom.path))
-        #expect(try await client.sourceSettings().previous == catalog.catalog)
+        let applied = try await client.sourceSettings()
+        #expect(applied.previous == catalog.catalog)
+        #expect(applied.localPaths?.contains { $0.path == custom.path && $0.client == "Meteor" } == true)
         bridge.updateRoots(withSource)
         try await client.syncNow(scope: "local")
         let first = try await client.fetchSession(id: "custom-meteor:m1")
@@ -776,6 +782,7 @@ struct MarroCoreKitTests {
         #expect(changed.records?.count == 2)
         #expect(changed.session.InputTokens == 26)
         try await client.saveSources(catalog.catalog)
+        #expect(try await client.sourceSettings().localPaths?.map(\.path) == effectiveRoots)
         bridge.updateRoots(try await client.fetchEffectiveRoots())
         let ignored = try await client.notifyIngestPaths([log.path])
         #expect(ignored.filesUpdated == 0)

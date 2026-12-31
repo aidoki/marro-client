@@ -184,7 +184,9 @@ The remaining tools show short guides. Links open in your browser. Toolbox does 
 
 ## Missing sessions from another client
 
-Open **Settings → General → Session Sources** to see the local folders. For a new location, choose the matching session format, click **Add Folder…**, then preview and apply. For a different JSONL layout, **Import Rules…** accepts a [source document](../examples/session-sources.json). See the [collection rules](../subsystems/harness.md).
+Open **Settings → General → Session Sources → Local source paths** to see each client’s folders and database files. The list shows your home folder as `~`. Hover over a path to see it in full, or click the copy button on the right to copy the absolute path.
+
+For a new location, choose the matching session format, click **Add Folder…**, then preview and apply. For a different JSONL layout, **Import Rules…** accepts a [source document](../examples/session-sources.json). See the [collection rules](../subsystems/harness.md).
 
 Clients that open an existing session need no additional source. Removing a local source stops collection and keeps historical usage.
 

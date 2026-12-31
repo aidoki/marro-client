@@ -5,7 +5,6 @@ import MarroCoreKit
 struct InsightPath: View {
     let path: String
     var isFile = false
-    @State private var copied = false
 
     var body: some View {
         HStack(spacing: 7) {
@@ -21,17 +20,28 @@ struct InsightPath: View {
             }
             .font(.callout).lineLimit(1).textSelection(.enabled).help(path)
             Spacer(minLength: 0)
-            Button(copied ? L("已复制") : L("复制完整路径"), systemImage: copied ? "checkmark" : "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(path, forType: .string)
-            }
-            .buttonStyle(.borderless).labelStyle(.iconOnly)
-            .help(copied ? L("已复制") : L("复制完整路径"))
-            .task(id: copied) {
-                guard copied else { return }
-                try? await Task.sleep(for: .seconds(1.5))
-                if !Task.isCancelled { copied = false }
-            }
+            CopyPathButton(path: path)
+        }
+    }
+}
+
+struct CopyPathButton: View {
+    let path: String
+    @State private var copied = false
+
+    var body: some View {
+        let label = copied ? L("已复制") : L("复制完整路径")
+        Button(label, systemImage: copied ? "checkmark" : "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(path, forType: .string)
+        }
+        .buttonStyle(.borderless).labelStyle(.iconOnly)
+        .help(label)
+        .accessibilityValue(Text(verbatim: path))
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copied = false }
         }
     }
 }

@@ -170,6 +170,23 @@ func TestCatalogEnvironmentAndDynamicRoots(t *testing.T) {
 		}
 		has(path, true)
 	}
+	clients := map[string]string{}
+	for _, entry := range c.LocalSourcePaths() {
+		if _, ok := clients[entry.Path]; ok {
+			t.Fatalf("duplicate source path %q", entry.Path)
+		}
+		clients[entry.Path] = entry.Client
+	}
+	for path, want := range map[string]string{
+		"~/.codex/archived_sessions":                               "Codex",
+		"~/.t3/userdata/providers/antigravity/abc/antigravity-acp": "T3 Code",
+		"~/.orca/agent-session-domain.db":                          "Orca",
+		"~/.omp/agent/sessions":                                    "OMP",
+	} {
+		if got := clients[source.Expand(home, path)]; got != want {
+			t.Fatalf("%s: client %q, want %q", path, got, want)
+		}
+	}
 	t.Setenv("PI_CODING_AGENT_DIR", "/custom/pi")
 	t.Setenv("XDG_DATA_HOME", "/custom/data")
 	t.Setenv("ANTIGRAVITY_HOME", "/custom/agy")

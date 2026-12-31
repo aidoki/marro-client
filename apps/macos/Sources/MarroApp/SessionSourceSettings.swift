@@ -33,7 +33,6 @@ struct SessionSourceSettings: View {
     @State private var formatID = ""
     @State private var change: SourceChange?
     @State private var failure: String?
-    @State private var roots: [String] = []
 
     var body: some View {
         DisclosureGroup(L("会话来源"), isExpanded: $expanded) {
@@ -43,12 +42,8 @@ struct SessionSourceSettings: View {
                         Text(verbatim: problem).textSelection(.enabled)
                     }.foregroundStyle(.orange)
                 }
-                if !roots.isEmpty {
-                    DisclosureGroup(L("查看本机采集目录")) {
-                        ForEach(roots, id: \.self) { path in
-                            Text(verbatim: path).font(.callout).textSelection(.enabled)
-                        }
-                    }
+                if let paths = settings.localPaths, !paths.isEmpty {
+                    LocalSourcePaths(paths: paths)
                 }
                 ForEach(settings.catalog.sources) { source in
                     HStack {
@@ -74,6 +69,8 @@ struct SessionSourceSettings: View {
                 }
                 Text(L("可为其他客户端选择已有的会话格式，或导入 JSON 规则。移除来源会停止采集，并保留历史统计。"))
                     .foregroundStyle(.secondary).font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let failure {
                 Text(verbatim: failure).font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -95,7 +92,6 @@ struct SessionSourceSettings: View {
             let response = try await client.sourceSettings()
             settings = response
             if !response.formats.contains(where: { $0.id == formatID }) { formatID = response.formats.first?.id ?? "" }
-            roots = (try? await client.fetchEffectiveRoots()) ?? []
             failure = nil
         } catch { failure = sourceError(error) }
     }
@@ -133,6 +129,51 @@ struct SessionSourceSettings: View {
                 let imported = try await client.validateSourceDocument(raw)
                 propose(settings.catalog.merging(imported.sources))
             } catch { failure = sourceError(error) }
+        }
+    }
+}
+
+private struct LocalSourcePaths: View {
+    let paths: [LocalSourcePath]
+
+    var body: some View {
+        DisclosureGroup {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 3) {
+                ForEach(Array(paths.enumerated()), id: \.element.path) { index, source in
+                    let first = index == 0 || paths[index - 1].client != source.client
+                    GridRow {
+                        Text(verbatim: first ? source.client : "")
+                            .fontWeight(.medium)
+                            .frame(maxWidth: 100, alignment: .leading)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(source.client)
+                        Text(verbatim: (source.path as NSString).abbreviatingWithTildeInPath)
+                            .foregroundStyle(.primary.opacity(0.8))
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .help(source.path)
+                            .accessibilityLabel(Text(verbatim: source.path))
+                        CopyPathButton(path: source.path)
+                            .controlSize(.small)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, first && index > 0 ? 4 : 0)
+                }
+            }
+            .font(.callout)
+            .lineLimit(1)
+            .padding(.leading, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+            .overlay(alignment: .bottom) { Divider() }
+            .padding(.bottom, 6)
+        } label: {
+            HStack {
+                Text(L("本机采集路径"))
+                Text(paths.count.formatted()).foregroundStyle(.secondary).monospacedDigit()
+            }
         }
     }
 }

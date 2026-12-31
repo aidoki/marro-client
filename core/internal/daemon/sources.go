@@ -15,11 +15,12 @@ import (
 )
 
 type sourceSettings struct {
-	Catalog       *source.Catalog       `json:"catalog"`
-	Previous      *source.Catalog       `json:"previous,omitempty"`
-	Formats       []source.FolderFormat `json:"formats"`
-	DefaultAgents map[string]string     `json:"default_agents"`
-	Problem       string                `json:"problem,omitempty"`
+	Catalog       *source.Catalog          `json:"catalog"`
+	Previous      *source.Catalog          `json:"previous,omitempty"`
+	Formats       []source.FolderFormat    `json:"formats"`
+	DefaultAgents map[string]string        `json:"default_agents"`
+	LocalPaths    []ingest.LocalSourcePath `json:"local_paths"`
+	Problem       string                   `json:"problem,omitempty"`
 }
 
 type sourceManager struct {
@@ -73,7 +74,9 @@ func loadSources(d *Instance) *sourceManager {
 func (m *sourceManager) Settings() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state
+	settings := m.state
+	settings.LocalPaths = m.daemon.Collector.LocalSourcePaths()
+	return settings
 }
 
 func (m *sourceManager) Parse(raw []byte) (source.Catalog, error) {
