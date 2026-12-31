@@ -18,6 +18,7 @@ import (
 	"marro/core/internal/briefing"
 	"marro/core/internal/daemon"
 	"marro/core/internal/index"
+	"marro/core/internal/mcpserver"
 	"marro/core/internal/quota"
 	"marro/core/internal/snapshot"
 	"marro/core/internal/timeline"
@@ -53,6 +54,12 @@ func main() {
 		}
 	case "daemon":
 		err = runDaemon(args)
+	case "mcp":
+		if len(args) != 0 {
+			err = fmt.Errorf("usage: marro-core mcp (stdio)")
+			break
+		}
+		err = mcpserver.Run(context.Background(), filepath.Join(defaultDataDir(), "run", "core.sock"))
 	case "status":
 		err = runStatus(args)
 	case "search":
@@ -88,7 +95,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: marro <compact|daemon|status|search|brief|quota|claude-status|bench|doctor> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: marro-core <compact|daemon|mcp|status|search|brief|quota|claude-status|bench|doctor> [flags]")
 }
 
 func defaultDataDir() string {
@@ -126,7 +133,7 @@ func runDaemon(args []string) error {
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		go func() {
-			_, _ = io.Copy(io.Discard, os.Stdin)
+			inst.IPC.Agent.ReadGrants(os.Stdin)
 			cancel()
 		}()
 	}

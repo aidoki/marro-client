@@ -8,6 +8,24 @@ After a local or remote commit, search and usage queries can read the new data i
 
 Timeline and review requests check the stored task generation before reading. Concurrent requests share a serialized rebuild. The engine derives activities for invalidated sessions and evaluates grouping across the full graph to preserve manual assignments, continuation edges and overlapping file matches. Only changed tasks and changed link groups are written. [Refresh timing test](../../core/internal/daemon/local_refresh_test.go) · [Usage replay tests](../../core/internal/index/usage_append_test.go)
 
+## Local agent access
+
+The [setup guide](../guides/mcp.md) covers the four read-only tools. Each client launches [`marro-core mcp`](../../core/internal/mcpserver/server.go) over stdio. Discovery works offline. Calls go only to four fixed POST routes under `/v1/agent/` on the existing Unix socket. The adapter opens no database, network listener or Hub connection. A tool call cannot trigger an account refresh, change settings or start a model.
+
+[MCPSharing](../../apps/macos/Sources/MarroApp/MCPSharing.swift) projects the selected local quota readings and visibility settings into a complete JSON frame on the supervised daemon's inherited stdin. A restart replays the latest frame. No socket route can enable sharing. [Core](../../core/internal/agentapi/service.go) starts closed, replaces grants atomically and drops the grant on disable, invalid input or EOF. It checks the grant again before replying. Clients share a limit of five requests per second with a burst of twenty. Local processes with independent filesystem or socket access remain outside the MCP permission boundary.
+
+[SharedScope](../../core/internal/index/shared_scope.go) matches exact pairs of host ID and working directory and applies visibility rules before ranking or limiting results. A grant selects one of three scopes. The default `projects` mode shares only explicit directories, preserving local and remote choices from older versions. The `hosts` mode includes new projects on selected host IDs. The `all` mode includes newly synced hosts as well. Core resolves host grants from the current index on each query. Empty selections grant no access. Only the supervising app can change the scope.
+
+Remote search matches already synced titles and project names. A search never triggers SSH or reads remote message text. Results identify the recording host. The optional `host` filter narrows the grant. Local project references remain stable, while remote project references include the host in their identity. A reference carries no authority.
+
+Only local projects qualify for indexed message matching, briefs and usage. Briefs read at most 128 recent records in one database snapshot. For a truncated assistant message, [local verification](../../core/internal/ingest/trajectory.go) can check one reply of up to 128 KiB from a file up to 8 MiB against its indexed identity and digest. [Usage](../../core/internal/snapshot/local_usage.go) aggregates scoped events with the existing token and pricing rules.
+
+## Hourly usage for Today
+
+`GET /v1/usage?days=1` includes `today_hourly` for the report’s local calendar date, filtered by `host` and `agent`. Each of the 24 entries contains `hour` (0–23) and `events`. Unknown `tokens` and `cost_usd` are omitted, while measured zeros are preserved. A skipped hour stays empty and repeated hours are combined. [Local hour aggregation](../../core/internal/snapshot/hour.go) · [Time zone and filter tests](../../core/internal/snapshot/hour_test.go)
+
+The dashboard uses daily points for all other ranges, including `days=0` with only one day of history. Short share requests with `share=1` keep their separate `hourly` comparison data. [Usage endpoint tests](../../core/internal/ipc/usage_models_test.go)
+
 ## Recent model rankings in Toolbox
 
 The [usage endpoint](../../core/internal/ipc/server.go) returns up to 12 models by default. `GET /v1/usage?days=7&models=all` includes every model in the selected usage window. Existing host and agent filters still apply. [IPC coverage](../../core/internal/ipc/usage_models_test.go)

@@ -184,6 +184,7 @@ func (r *Reading) claude(dir string) {
 	if json.Unmarshal(raw, &data) != nil {
 		return
 	}
+	r.ObservedAt = info.ModTime().Unix()
 	r.Source += " · " + info.ModTime().Format("15:04")
 	for i, w := range []*window{data.Five, data.Week} {
 		if w != nil && w.Used != nil && w.Reset > time.Now().Unix() {

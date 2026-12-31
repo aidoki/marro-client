@@ -2,82 +2,89 @@ import Charts
 import SwiftUI
 import MarroCoreKit
 
-struct DailyUsageChart: View {
-    let report: UsageReport
+struct UsageTrendChart: View {
+    let trend: UsageTrend
+    let rangeNote: String?
     let metric: StatusMetric
     @State private var selection: String?
 
-    private var daily: [DailyPoint] { report.daily ?? [] }
+    private var points: [UsageTrend.Point] { trend.points }
+    private var title: String { trend.isHourly ? L("分时趋势") : L("每日趋势") }
+    private var axis: String { trend.isHourly ? L("小时") : L("日期") }
     private var unit: String { metric == .cost ? "USD" : "Token" }
 
-    private func value(_ point: DailyPoint) -> String {
+    private func value(_ point: UsageTrend.Point) -> String {
         if metric == .cost { return point.costUSD == nil ? L("费用未知") : MarroFormat.usd(point.costUSD) }
         return point.tokens.map { $0.formatted() + " Token" } ?? L("Token 用量未知")
     }
 
-    private var ticks: [String] {
-        let step = daily.count <= 7 ? 1 : (daily.count + 5) / 6
-        return stride(from: step / 2, to: daily.count, by: step).map { daily[$0].date }
+    private func detail(_ point: UsageTrend.Point) -> String {
+        if trend.isHourly { return value(point) + " · " + L("%@ 条用量", point.count) }
+        return L("%@ · %@ 次会话", value(point), point.count)
     }
 
     var body: some View {
-        let peak = report.dailyPeak(metric)
-        let selected = daily.first { $0.date == selection }
+        let ticks = trend.ticks
+        let peak = trend.peak(metric)
+        let selected = points.first { $0.id == selection }
+        let readout = selected.map { $0.interval + " · " + detail($0) }
         let ceiling = max(peak?.value(for: metric) ?? 0, metric == .cost ? 0.01 : 1)
         // Keep the true scale and mark positive values below one point in the plot.
         let low = ceiling / 100
-        let needsKey = daily.contains { ($0.value(for: metric) ?? 0) < low }
+        let needsKey = points.contains { ($0.value(for: metric) ?? 0) < low }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(L("每日趋势")).font(.headline)
-                if let note = report.dailyRangeNote { Text(note).foregroundStyle(.secondary) }
-                WeekendLegend()
+                Text(title).font(.headline)
+                if let rangeNote { Text(rangeNote).foregroundStyle(.secondary) }
+                if !trend.isHourly { WeekendLegend() }
                 Spacer(minLength: 0)
-                if let selected {
-                    Text(L("%@ · %@ · %@ 次会话", selected.date, value(selected), selected.sessions))
-                        .monospacedDigit().multilineTextAlignment(.trailing)
+                if let readout {
+                    Text(readout).monospacedDigit().multilineTextAlignment(.trailing)
                 } else if let peak {
                     let amount = metric == .cost ? MarroFormat.usd(peak.costUSD) : MarroFormat.tokens(peak.tokens) + " Token"
-                    Text(L("峰值：%@", "\(peak.date.suffix(5)) · \(amount)")).monospacedDigit()
+                    let label = trend.isHourly ? peak.interval : String(peak.id.suffix(5))
+                    Text(L("峰值：%@", "\(label) · \(amount)")).monospacedDigit()
                 }
             }
             .font(.callout)
-            Chart(daily) { point in
+            Chart(points) { point in
                 if point.isWeekend {
-                    RectangleMark(x: .value(L("日期"), point.date),
+                    RectangleMark(x: .value(axis, point.id),
                                   yStart: .value(unit, 0.0), yEnd: .value(unit, ceiling), width: .ratio(1))
                         .foregroundStyle(WeekendLegend.tint)
                         .accessibilityHidden(true)
                 }
                 if let number = point.value(for: metric) {
-                    BarMark(x: .value(L("日期"), point.date), y: .value(unit, number), width: .ratio(0.75))
+                    BarMark(x: .value(axis, point.id), y: .value(unit, number),
+                            width: points.count == 1 ? .fixed(48) : .ratio(0.75))
                         .foregroundStyle(Color.accentColor)
-                        .accessibilityLabel(point.date)
-                        .accessibilityValue(L("%@ · %@ 次会话", value(point), point.sessions))
+                        .accessibilityLabel(point.interval)
+                        .accessibilityValue(detail(point))
                     if number == 0 {
-                        PointMark(x: .value(L("日期"), point.date), y: .value(unit, 0.0))
+                        PointMark(x: .value(axis, point.id), y: .value(unit, 0.0))
                             .symbolSize(14).accessibilityHidden(true)
                     } else if number < low {
-                        PointMark(x: .value(L("日期"), point.date), y: .value(unit, number))
+                        PointMark(x: .value(axis, point.id), y: .value(unit, number))
                             .symbol {
                                 Rectangle().fill(Color.accentColor)
-                                    .frame(width: min(8, 320 / CGFloat(daily.count)), height: 2)
+                                    .frame(width: min(8, 320 / CGFloat(points.count)), height: 2)
                                     .offset(y: -1)
                             }
                             .accessibilityHidden(true)
                     }
                 }
-                if point.date == selection {
-                    RuleMark(x: .value(L("日期"), point.date))
+                if point.id == selection {
+                    RuleMark(x: .value(axis, point.id))
                         .foregroundStyle(.primary).accessibilityHidden(true)
                 }
             }
-            .chartXScale(domain: daily.map(\.date))
+            .chartXScale(domain: points.map(\.id))
             .chartYScale(domain: 0...ceiling)
             .chartXAxis {
                 AxisMarks(values: ticks) { tick in
-                    AxisValueLabel {
-                        if let date = tick.as(String.self) { Text(String(date.suffix(5))) }
+                    // Charts may enumerate every category even with explicit axis values.
+                    if let key = tick.as(String.self), ticks.contains(key) {
+                        AxisValueLabel { Text(trend.isHourly ? key : String(key.suffix(5))) }
                     }
                 }
             }
@@ -97,23 +104,22 @@ struct DailyUsageChart: View {
                 selection = nil
                 return .handled
             }
-            .accessibilityLabel(L("每日趋势"))
-            .accessibilityValue(selected.map { L("%@ · %@ · %@ 次会话", $0.date, value($0), $0.sessions) }
-                ?? peak.map { L("峰值：%@", $0.date + " · " + value($0)) } ?? L("无用量记录"))
-            .accessibilityHint(L("使用左右方向键逐日查看，按 Esc 返回峰值。"))
+            .accessibilityLabel(title)
+            .accessibilityValue(readout ?? peak.map { L("峰值：%@", $0.interval + " · " + value($0)) } ?? L("无用量记录"))
+            .accessibilityHint(trend.isHourly ? L("使用左右方向键逐小时查看，按 Esc 返回峰值。")
+                                             : L("使用左右方向键逐日查看，按 Esc 返回峰值。"))
             if needsKey {
                 Text(L("短线表示微量，圆点表示零，空白表示无读数。")).font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .onChange(of: report.startDate) { selection = nil }
     }
 
     private func move(_ delta: Int) {
-        guard !daily.isEmpty else { return }
-        let current = daily.firstIndex { $0.date == selection } ?? (delta > 0 ? -1 : daily.count)
-        selection = daily[min(daily.count - 1, max(0, current + delta))].date
+        guard !points.isEmpty else { return }
+        let current = points.firstIndex { $0.id == selection } ?? (delta > 0 ? -1 : points.count)
+        selection = points[min(points.count - 1, max(0, current + delta))].id
     }
 }
 

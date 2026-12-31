@@ -69,9 +69,11 @@ Press ⇧⌘M, choose **Search Sessions…** from the menu or click the magnifyi
 
 Hover over a path to see it in full or use the copy button to copy the original path. Models are ranked by recorded token usage and tools by call count. Expand either list to see all entries.
 
+**Usage** defaults to the last 30 days. Choose **Today** to see hourly tokens or estimated costs since local midnight on this Mac. Select a bar to see the hour, amount and number of usage records. **7d**, **30d** and **All** show daily bars. Switching periods keeps your host and tool filters.
+
 The menu compares tokens for the selected period with the estimated length of a book. The time range stays in place while the number of copies and book title scroll up every five seconds. The menu picks a different book each time you open it. The usage dashboard uses the filtered total. Hover to pause and see the estimate behind it. VoiceOver focus and the system Reduce Motion setting also pause rotation.
 
-In the menu and usage dashboard, a light orange background marks Saturdays and Sundays on the trend chart. Bar height shows the token count or estimated cost for each date. Focus the Usage chart and press the Left or Right Arrow key to inspect dates. Press Esc to return to the peak. A dash marks a positive value too small to draw as a full bar. A dot indicates zero, and a gap indicates an unknown amount. **All** includes the entire date range in totals. The daily trend, peak and active day count in share cards use up to 180 days of detail and indicate when the range is shorter than the total. The share heatmap shows up to 91 days.
+In the menu and usage dashboard, a light orange background marks Saturdays and Sundays on daily charts. Focus the Usage chart and press the Left or Right Arrow key to inspect hours or dates. Press Esc to return to the peak. A dash marks a positive value too small to draw as a full bar. A dot indicates zero, and a gap indicates an unknown amount. **All** includes the entire date range in totals. The daily trend, peak and active day count in share cards use up to 180 days of detail and indicate when the range is shorter than the total. The share heatmap shows up to 91 days.
 
 The menu counts each session updated in the selected period once. Usage and Share show session entries from usage records grouped by day, host, tool and model. A session that spans dates or models can contribute more than one entry.
 

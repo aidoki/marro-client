@@ -291,6 +291,7 @@ func New(opts Options) (*Instance, error) {
 		}
 	})
 	srv.TrajectorySources = puller
+	srv.Agent.LocalReply = puller.LocalReply
 	srv.SetGetRoots(inst.Collector.Roots)
 	srv.SetOnIngestPaths(func(ctx context.Context, paths []string) (ipc.IngestNotifyResult, error) {
 		stats, err := inst.Collector.IngestPaths(ctx, paths)

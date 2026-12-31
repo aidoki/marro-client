@@ -73,6 +73,33 @@ func TestCredentialSources(t *testing.T) {
 	}
 }
 
+func TestClaudeObservationUsesStatusTime(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\necho '{\"loggedIn\":true}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	now := time.Now()
+	var current limits
+	used := 100.0
+	current.Five = &window{Used: &used, Reset: now.Add(time.Hour).Unix()}
+	data, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Relay(strings.NewReader(`{"rate_limits":`+string(data)+`}`), io.Discard, dir); err != nil {
+		t.Fatal(err)
+	}
+	observation := now.Add(-15 * time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "cache", "claude-rate-limits.json"), observation, observation); err != nil {
+		t.Fatal(err)
+	}
+	got := Read("claude", "", dir)
+	if got.ObservedAt != observation.Unix() || len(got.Metrics) != 1 || got.Metrics[0].Value != 0 {
+		t.Fatal(got)
+	}
+}
+
 func TestStatusRelay(t *testing.T) {
 	dir := t.TempDir()
 	payload := `{"private":"abc","rate_limits":{"five_hour":{"used_percentage":5,"resets_at":1999999999,"private":"abc"}}}`

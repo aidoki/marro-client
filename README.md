@@ -12,6 +12,7 @@ Click the menu bar icon to open a panel or choose Share. On first launch, you ca
 
 - [Installation](docs/guides/install.md)
 - [Sessions, quotas, briefings, sharing and storage](docs/guides/sessions.md)
+- [Connect a local agent to query quotas, sessions, briefs and usage over MCP](docs/guides/mcp.md)
 - [Remote session collection over SSH](docs/subsystems/native-ssh.md)
 
 ## A quick tour

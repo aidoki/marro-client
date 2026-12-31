@@ -40,26 +40,27 @@ FROM recent GROUP BY agent, model, usd IS NULL`, now.Add(-time.Hour).UnixMilli()
 	return tokens, cost, rows.Err()
 }
 
-// todayHourly aggregates today's usage_events into 24 local-hour buckets (overall + per agent).
-// Grouping by 15-minute UTC buckets handles all timezones and DST shifts while keeping SQL output small.
-func (b *Builder) todayHourly(ctx context.Context, todayStart, todayEnd time.Time, prices priceTable) ([]HourlyPoint, map[string][]HourlyPoint, error) {
-	overall := make([]HourlyPoint, 24)
-	for h := 0; h < 24; h++ {
-		overall[h].Hour = h
+// AddTodayHourly uses the report date even if the request crosses midnight.
+func (b *Builder) AddTodayHourly(ctx context.Context, report *UsageReport) error {
+	start, err := time.ParseInLocation(time.DateOnly, report.EndDate, b.loc)
+	if err != nil {
+		return err
 	}
-	byAgent := map[string][]HourlyPoint{}
-	getAgent := func(agent string) []HourlyPoint {
-		if pts, ok := byAgent[agent]; ok {
-			return pts
-		}
-		pts := make([]HourlyPoint, 24)
-		for h := 0; h < 24; h++ {
-			pts[h].Hour = h
-		}
-		byAgent[agent] = pts
-		return pts
-	}
+	report.TodayHourly, err = b.todayHourly(ctx, start, *b.prices.Load(), report.HostFilter, report.AgentFilter, nil)
+	return err
+}
 
+func emptyHours() []HourlyPoint {
+	hours := make([]HourlyPoint, 24)
+	for h := range hours {
+		hours[h].Hour = h
+	}
+	return hours
+}
+
+// Group in UTC quarters before mapping to local hours to support fractional offsets and DST.
+// Only the menu needs the additional breakdown by agent.
+func (b *Builder) todayHourly(ctx context.Context, start time.Time, prices priceTable, hostFilter, agentFilter string, byAgent map[string][]HourlyPoint) ([]HourlyPoint, error) {
 	rows, err := b.store.DB().QueryContext(ctx, `
 WITH today AS (
     SELECT ts, agent, COALESCE(model,'') AS model,
@@ -71,41 +72,44 @@ WITH today AS (
            COALESCE(cache_read_tokens,0) AS cache_read_tokens,
            COALESCE(cache_write_tokens,0) AS cache_write_tokens
     FROM usage_events WHERE ts >= ? AND ts < ?
+      AND (? = '' OR host_id = ?) AND (? = '' OR agent = ?)
 )
-SELECT ts / 900000 AS qtr, agent, model, COUNT(*), COALESCE(SUM(tok),0), SUM(usd),
+SELECT ts / 900000 AS qtr, agent, model, COUNT(*), SUM(tok), SUM(usd),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
-FROM today GROUP BY qtr, agent, model, usd IS NULL`, todayStart.UnixMilli(), todayEnd.UnixMilli())
+FROM today GROUP BY qtr, agent, model, usd IS NULL`,
+		start.UnixMilli(), start.AddDate(0, 0, 1).UnixMilli(), hostFilter, hostFilter, agentFilter, agentFilter)
 	if err != nil {
-		return overall, byAgent, err
+		return nil, err
 	}
 	defer rows.Close()
+	overall := emptyHours()
 	for rows.Next() {
 		var qtr int64
 		var agent, model string
-		var events, count, input, output, read, write int64
+		var events, input, output, read, write int64
+		var count *int64
 		var recorded *float64
 		if err := rows.Scan(&qtr, &agent, &model, &events, &count, &recorded, &input, &output, &read, &write); err != nil {
-			return overall, byAgent, err
+			return nil, err
 		}
 		h := time.Unix(qtr*900, 0).In(b.loc).Hour()
-		if h < 0 || h >= 24 {
-			continue
-		}
 		estimated, _ := prices.estimateRowCost(agent, model, recorded, input, output, read, write)
-		tok := count
-		addTok(&overall[h].Tokens, &tok)
-		addCost(&overall[h].CostUSD, estimated)
-		overall[h].Events += events
-
-		if agent != "" {
-			ag := getAgent(agent)
-			addTok(&ag[h].Tokens, &tok)
-			addCost(&ag[h].CostUSD, estimated)
-			ag[h].Events += events
+		overall[h].add(count, estimated, events)
+		if byAgent != nil && agent != "" {
+			if byAgent[agent] == nil {
+				byAgent[agent] = emptyHours()
+			}
+			byAgent[agent][h].add(count, estimated, events)
 		}
 	}
-	return overall, byAgent, rows.Err()
+	return overall, rows.Err()
+}
+
+func (h *HourlyPoint) add(tokens *int64, cost *float64, events int64) {
+	addTok(&h.Tokens, tokens)
+	addCost(&h.CostUSD, cost)
+	h.Events += events
 }
 
 // AddShareActivity loads the comparison window only for short share cards.

@@ -30,6 +30,26 @@ type TrajectoryRecord struct {
 	TimingScope  string  `json:"TimingScope,omitempty"`
 }
 
+// LocalReply verifies a single truncated assistant message using the same
+// source root, identity and digest checks as the session viewer. A brief can
+// fall back to the indexed first line for missing, large or changed files.
+func (p *SSHPuller) LocalReply(ctx context.Context, session index.SessionRow, reply index.RecordRow) string {
+	if session.HostID != "local" || reply.HostID != "local" || session.SessionID != reply.SessionID ||
+		reply.Role != "assistant" || (reply.Kind != "message" && reply.Kind != "request") ||
+		len(reply.Digest) == 0 || reply.BodySize > 128<<10 || ctx.Err() != nil {
+		return ""
+	}
+	info, err := os.Lstat(reply.SourcePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
+		return ""
+	}
+	verified := Trajectory(ctx, p.store, p, &session, []index.RecordRow{reply})[0]
+	if verified.Unavailable {
+		return ""
+	}
+	return verified.Content
+}
+
 func Trajectory(ctx context.Context, store *index.Store, p *SSHPuller, s *index.SessionRow, records []index.RecordRow) []TrajectoryRecord {
 	out := make([]TrajectoryRecord, len(records))
 	byID := make(map[string]int, len(records))

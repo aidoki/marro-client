@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        MCPSharing.shared.start(coreManager)
         coreManager.start()
 
         // 2. Start zero-wait in-memory snapshot cache watcher.
@@ -186,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fsEvents?.stop()
         presence?.stop()
         cache.stopWatching()
+        MCPSharing.shared.stop()
         coreManager.stop()
         // Launch only after the old Core has released its socket.
         if restartForLanguage {

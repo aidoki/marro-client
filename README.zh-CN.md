@@ -12,6 +12,7 @@ Marro 是适用于 Apple 芯片 Mac 的菜单栏应用。查看 AI 编程工具�
 
 - [安装和首次启动](docs/guides/install.zh-CN.md)
 - [会话、额度、简报、分享与存储管理](docs/guides/sessions.zh-CN.md)
+- [通过 MCP 让本机 Agent 查额度、搜会话、读摘要和汇总用量](docs/guides/mcp.zh-CN.md)
 - [使用 SSH 读取远端会话](docs/subsystems/native-ssh.md)
 
 ## 界面导览

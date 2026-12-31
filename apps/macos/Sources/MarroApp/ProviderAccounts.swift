@@ -42,7 +42,9 @@ enum Provider: String, CaseIterable, Identifiable {
 }
 
 struct AccountReading: Decodable {
+    typealias Metric = MCPQuota.Metric
     let source: String
+    var observedAt: Int64?
     var error: String?
     var metrics: [Metric]?
     var diagnostics: [String]?
@@ -61,59 +63,53 @@ struct AccountReading: Decodable {
               let weekly = metrics.first(where: { $0.label == prefix + L("每周") && $0.unit == "%" }) else { return nil }
         return (hourly, weekly)
     }
+}
 
-    struct Metric: Decodable {
-        let label: String
-        let value: Double
-        let unit: String
-        var reset: TimeInterval?
-        var windowSeconds: TimeInterval?
+extension MCPQuota.Metric {
+    // Both the bar and the marker measure the remaining share.
+    func pacedRemaining(at now: TimeInterval) -> Double? {
+        guard unit == "%", let reset, let windowSeconds, windowSeconds > 0,
+              reset > now, reset - now <= windowSeconds else { return nil }
+        return (reset - now) / windowSeconds
+    }
 
-        // Both the bar and the marker measure the remaining share.
-        func pacedRemaining(at now: TimeInterval) -> Double? {
-            guard unit == "%", let reset, let windowSeconds, windowSeconds > 0,
-                  reset > now, reset - now <= windowSeconds else { return nil }
-            return (reset - now) / windowSeconds
+    func timeUntilReset(at now: TimeInterval) -> String? {
+        guard unit == "%", let reset, reset > now else { return nil }
+        let seconds = (reset - now).rounded(.up)
+        let units: Set<Duration.UnitsFormatStyle.Unit> = seconds >= 86400
+            ? [.days, .hours] : seconds >= 60 ? [.hours, .minutes] : [.seconds]
+        return Duration.seconds(seconds).formatted(.units(
+            allowed: units, width: .narrow, fractionalPart: .hide(rounded: .down)
+        ).locale(Locale(identifier: MarroLanguage.catalog)))
+    }
+
+    var menuDescription: String {
+        let summary = label + " · " + display
+        guard let reset, let remaining = timeUntilReset(at: Date.now.timeIntervalSince1970) else { return summary }
+        let date = Date(timeIntervalSince1970: reset)
+        return summary + " · " + remaining + " · " + date.formatted(.dateTime.month().day().hour().minute()) + L(" 重置")
+    }
+
+    var menuAmount: String {
+        if abs(value) < 10_000 { return value.formatted(.number.precision(.fractionLength(0...2))) }
+        return value.formatted(.number.notation(.compactName).precision(.significantDigits(3)))
+    }
+
+    var menuDisplay: String {
+        guard abs(value) >= 10_000 else { return display }
+        switch unit {
+        case "USD": return "$" + menuAmount
+        case "CNY": return "¥" + menuAmount
+        default: return menuAmount + " " + unit
         }
+    }
 
-        func timeUntilReset(at now: TimeInterval) -> String? {
-            guard unit == "%", let reset, reset > now else { return nil }
-            let seconds = (reset - now).rounded(.up)
-            let units: Set<Duration.UnitsFormatStyle.Unit> = seconds >= 86400
-                ? [.days, .hours] : seconds >= 60 ? [.hours, .minutes] : [.seconds]
-            return Duration.seconds(seconds).formatted(.units(
-                allowed: units, width: .narrow, fractionalPart: .hide(rounded: .down)
-            ).locale(Locale(identifier: MarroLanguage.catalog)))
-        }
-
-        var menuDescription: String {
-            let summary = label + " · " + display
-            guard let reset, let remaining = timeUntilReset(at: Date.now.timeIntervalSince1970) else { return summary }
-            let date = Date(timeIntervalSince1970: reset)
-            return summary + " · " + remaining + " · " + date.formatted(.dateTime.month().day().hour().minute()) + L(" 重置")
-        }
-
-        var menuAmount: String {
-            if abs(value) < 10_000 { return value.formatted(.number.precision(.fractionLength(0...2))) }
-            return value.formatted(.number.notation(.compactName).precision(.significantDigits(3)))
-        }
-
-        var menuDisplay: String {
-            guard abs(value) >= 10_000 else { return display }
-            switch unit {
-            case "USD": return "$" + menuAmount
-            case "CNY": return "¥" + menuAmount
-            default: return menuAmount + " " + unit
-            }
-        }
-
-        var display: String {
-            switch unit {
-            case "%": return value > 0 && value < 1 ? "<1%" : String(format: "%.0f%%", value)
-            case "USD": return String(format: "$%.2f", value)
-            case "CNY": return String(format: "¥%.2f", value)
-            default: return value.formatted(.number.precision(.fractionLength(0...2))) + " " + unit
-            }
+    var display: String {
+        switch unit {
+        case "%": return value > 0 && value < 1 ? "<1%" : String(format: "%.0f%%", value)
+        case "USD": return String(format: "$%.2f", value)
+        case "CNY": return String(format: "¥%.2f", value)
+        default: return value.formatted(.number.precision(.fractionLength(0...2))) + " " + unit
         }
     }
 }
@@ -127,6 +123,13 @@ final class ProviderAccounts: ObservableObject {
         Provider.allCases.filter { readings[$0]?.menuMetric != nil }
     }
     private var checked = [Provider: Date]()
+    private var changedWhileReading = Set<Provider>()
+
+    func credentialChanged(_ p: Provider) {
+        readings[p] = nil
+        if busy.contains(p) { changedWhileReading.insert(p) }
+        else { refresh(p, force: true) }
+    }
 
     func refresh(_ only: Provider? = nil, force: Bool = false, authorize: Bool = false) {
         let path = CoreProcessManager.resolveBinaryPath()
@@ -135,8 +138,10 @@ final class ProviderAccounts: ObservableObject {
             guard busy.insert(p).inserted else { continue }
             checked[p] = Date()
             Task {
-                readings[p] = await Task.detached(priority: .utility) { Self.read(p, path: path, interactive: authorize && only == p) }.value
+                let result = await Task.detached(priority: .utility) { Self.read(p, path: path, interactive: authorize && only == p) }.value
                 busy.remove(p)
+                if changedWhileReading.remove(p) != nil { refresh(p, force: true) }
+                else { readings[p] = result }
             }
         }
     }
@@ -379,7 +384,7 @@ struct AccountsPage: View {
         .task { await accounts.watch() }
         .sheet(item: $editing) { p in
             KeyEditor(provider: p, saved: accounts.readings[p]?.source == L("钥匙串")) {
-                accounts.refresh(p, force: true)
+                accounts.credentialChanged(p)
             }
         }
     }

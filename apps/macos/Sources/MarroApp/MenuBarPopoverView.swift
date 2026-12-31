@@ -516,10 +516,11 @@ struct MenuBarPopoverView: View {
         let highest = view.daily.filter { $0.tokens != nil }.max { ($0.tokens ?? 0) < ($1.tokens ?? 0) }
         let peak = Double(highest?.tokens ?? 0)
         let hovered = view.daily.first { $0.date == hoveredDate }
+        let showingPeak = hovered == nil && highest != nil
         let readout: String = {
             guard let item = hovered ?? highest else { return L("Token 用量未知") }
             let text = shortMD(item.date) + " · " + MarroFormat.tokens(item.tokens)
-            return hovered == nil ? L("峰值：%@", text) : text
+            return showingPeak ? L("峰值：%@", text) : text
         }()
 
         return VStack(alignment: .leading, spacing: 5) {
@@ -532,7 +533,7 @@ struct MenuBarPopoverView: View {
                 Text(readout)
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(showingPeak ? .secondary : .primary)
             }
 
             HStack(alignment: .bottom, spacing: 0) {
@@ -646,6 +647,7 @@ struct MenuBarPopoverView: View {
                 } else if let highest, maxTokens > 0 || maxEvents > 0 {
                     Text(L("峰值：%@", summary(highest)))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 3) {
                         Text(L("少"))

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"marro/core/internal/agentapi"
 	"marro/core/internal/briefing"
 	"marro/core/internal/i18n"
 	"marro/core/internal/index"
@@ -35,6 +36,7 @@ type IngestNotifyResult struct {
 
 // Server exposes the minimal Unix Domain Socket API consumed by native UI shells and CLI.
 type Server struct {
+	Agent             *agentapi.Service
 	TrajectorySources *ingest.SSHPuller
 	store             *index.Store
 	timeline          *timeline.Engine
@@ -79,6 +81,7 @@ func (s *Server) SetLocalSyncNow(fn func(context.Context) error) { s.localSyncNo
 // NewServer builds the minimal local IPC server.
 func NewServer(store *index.Store, tl *timeline.Engine, br *briefing.Generator, snap *snapshot.Builder, syncNow func(context.Context) error) *Server {
 	s := &Server{
+		Agent:       agentapi.New(store, snap),
 		store:       store,
 		timeline:    tl,
 		briefing:    br,
@@ -87,6 +90,7 @@ func NewServer(store *index.Store, tl *timeline.Engine, br *briefing.Generator, 
 		subscribers: map[chan string]struct{}{},
 	}
 	mux := http.NewServeMux()
+	s.Agent.Register(mux)
 	mux.HandleFunc("GET /v1/peer/index", s.handlePeerIndex)
 	mux.HandleFunc("GET /v1/storage", s.handleStorage)
 	mux.HandleFunc("PUT /v1/storage", s.handleStorage)
@@ -215,8 +219,13 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	host := query.Get("host")
 	agent := query.Get("agent")
 	rep, err := s.snapshot.BuildUsageReport(r.Context(), days, host, agent)
-	if err == nil && (days == 1 || days == 7) && query.Get("share") == "1" {
-		err = s.snapshot.AddShareActivity(r.Context(), rep)
+	if err == nil {
+		switch {
+		case (days == 1 || days == 7) && query.Get("share") == "1":
+			err = s.snapshot.AddShareActivity(r.Context(), rep)
+		case days == 1:
+			err = s.snapshot.AddTodayHourly(r.Context(), rep)
+		}
 	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

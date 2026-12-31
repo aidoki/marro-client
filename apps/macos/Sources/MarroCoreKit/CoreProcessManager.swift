@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Supervises the bundled or sibling Go Core daemon (`marro daemon -external-watcher`)
 /// with graceful SIGTERM shutdown on app termination and bounded crash restart backoff.
@@ -19,6 +20,8 @@ public final class CoreProcessManager: ObservableObject {
 
     private var process: Process?
     private var parentExitPipe: Pipe?
+    private let controlQueue = DispatchQueue(label: "Marro.CoreControl")
+    private var mcpGrant: Data?
     private var pendingRestartWork: DispatchWorkItem?
     private var lastStartedAt: Date?
     private var stopping = false
@@ -61,6 +64,22 @@ public final class CoreProcessManager: ObservableObject {
         return "marro-core"
     }
 
+    /// The inherited stdin pipe is private to the supervising app. Replay
+    /// the latest grant on restart and serialize frames off the main thread.
+    public func updateMCPGrant(_ grant: Data) {
+        guard grant != mcpGrant else { return }
+        mcpGrant = grant
+        sendGrant()
+    }
+
+    private func sendGrant() {
+        guard let writer = parentExitPipe?.fileHandleForWriting, let frame = mcpGrant else { return }
+        controlQueue.async {
+            do { try writer.write(contentsOf: frame) }
+            catch { try? writer.close() } // EOF revokes access and ends the old daemon.
+        }
+    }
+
     public func start() {
         stopping = false
         pendingRestartWork?.cancel()
@@ -82,6 +101,7 @@ public final class CoreProcessManager: ObservableObject {
         proc.arguments = args
         proc.environment = MarroLanguage.coreEnvironment
         let pipe = Pipe()
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         proc.standardInput = pipe
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
@@ -89,7 +109,7 @@ public final class CoreProcessManager: ObservableObject {
         let startedAt = Date()
         proc.terminationHandler = { [weak self] terminated in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.process === terminated else { return }
                 self.process = nil
                 self.parentExitPipe = nil
                 self.isRunning = false
@@ -118,6 +138,7 @@ public final class CoreProcessManager: ObservableObject {
             try proc.run()
             self.lastStartedAt = startedAt
             self.parentExitPipe = pipe
+            sendGrant()
             self.process = proc
             self.isRunning = true
             self.lastError = nil
@@ -134,7 +155,9 @@ public final class CoreProcessManager: ObservableObject {
         stopping = true
         pendingRestartWork?.cancel()
         pendingRestartWork = nil
-        parentExitPipe?.fileHandleForWriting.closeFile()
+        if let writer = parentExitPipe?.fileHandleForWriting {
+            controlQueue.async { try? writer.close() }
+        }
         parentExitPipe = nil
         guard let proc = process else { return }
         if proc.isRunning {

@@ -24,6 +24,7 @@ import (
 )
 
 type Reading struct {
+	ObservedAt  int64    `json:"observedAt,omitempty"`
 	Diagnostics []string `json:"diagnostics,omitempty"`
 	Source      string   `json:"source"`
 	Error       string   `json:"error,omitempty"`
@@ -89,6 +90,9 @@ func Read(provider, key, dir string) Reading {
 	}
 	if len(r.Metrics) == 0 && r.Error == "" {
 		r.Error = i18n.Text("账户未返回可用额度", "No quota returned for this account")
+	}
+	if r.Error == "" && r.ObservedAt == 0 {
+		r.ObservedAt = time.Now().Unix()
 	}
 	return r
 }

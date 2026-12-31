@@ -31,8 +31,14 @@ public struct SessionVisibility: Equatable, Codable, Sendable {
     public init() {}
 
     public static func read(_ defaults: UserDefaults = .standard) -> Self {
-        guard let data = defaults.data(forKey: key), let settings = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
-        return settings
+        stored(defaults) ?? Self()
+    }
+
+    /// An unreadable saved filter must never broaden agent access.
+    static func stored(_ defaults: UserDefaults) -> Self? {
+        guard let value = defaults.object(forKey: key) else { return Self() }
+        guard let data = value as? Data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 
     public func save(_ defaults: UserDefaults = .standard) {

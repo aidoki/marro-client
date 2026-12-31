@@ -15,6 +15,6 @@ Install Xcode or Command Line Tools with Swift 6 and the Go version in [mise.tom
 
 Use `make app verify` for visual checks. AppKit uses the linked SDK to select control styles and sizes. The packaged executable should record the active macOS SDK in `LC_BUILD_VERSION.sdk` and the deployment target in `minos`.
 
-Set the marketing version in [VERSION](../VERSION). The bundle build number lives in [build-app.sh](../apps/macos/build-app.sh). See [local signing](guides/macos-signing.zh-CN.md) for the optional Keychain service. Build tasks leave the installed application and user data untouched.
+Set the marketing version in [VERSION](../VERSION). The bundle build number lives in [build-app.sh](../apps/macos/build-app.sh). Settings → General shows both values from the running app’s Info.plist. See [local signing](guides/macos-signing.zh-CN.md) for the optional Keychain service. Build tasks leave the installed application and user data untouched.
 
 The native share renderer uses bundled JSON catalogs, PNG artwork and macOS fonts. [Verification](subsystems/usage-sharing.md) accepts synthetic input and needs no account access.

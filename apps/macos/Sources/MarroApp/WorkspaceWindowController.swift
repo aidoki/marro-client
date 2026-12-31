@@ -339,6 +339,7 @@ private struct UsageWorkspaceView: View {
         Text(L("用量统计")).font(.headline).fixedSize()
         Spacer(minLength: 0)
         Picker(L("周期"), selection: $browser.scope.days) {
+            Text(L("今天")).tag(1)
             Text(L("7 天")).tag(7)
             Text(L("30 天")).tag(30)
             Text(L("全部")).tag(0)
@@ -364,7 +365,7 @@ private struct UsageWorkspaceView: View {
             }
         }
         .labelsHidden()
-        .frame(width: 120)
+        .frame(minWidth: 100, idealWidth: 100, maxWidth: 120)
 
         if let agents = cache.snapshot.agents ?? report?.agents, !agents.isEmpty {
             Picker(L("工具"), selection: $browser.scope.agent) {
@@ -374,7 +375,7 @@ private struct UsageWorkspaceView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 120)
+            .frame(minWidth: 100, idealWidth: 100, maxWidth: 120)
         }
 
         Button(L("分享"), systemImage: "square.and.arrow.up") {
@@ -399,7 +400,7 @@ private struct UsageWorkspaceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     usageControls
                     filtersAndActions
                 }
@@ -444,7 +445,8 @@ private struct UsageWorkspaceView: View {
                         }
                         // 4 Summary Cards
                         HStack(alignment: .top, spacing: 12) {
-                            usageCard(title: L("总 Token"), value: MarroFormat.tokens(rep.totalTokens), sub: "\(rep.startDate) – \(rep.endDate)")
+                            usageCard(title: L("总 Token"), value: MarroFormat.tokens(rep.totalTokens),
+                                      sub: rep.startDate == rep.endDate ? rep.startDate : "\(rep.startDate) – \(rep.endDate)")
                             usageCard(title: L("估算费用"), value: MarroFormat.usd(rep.totalCostUSD), sub: rep.tokenBreakdown.savingsUSD.map { L("缓存节省 %@", MarroFormat.usd($0)) } ?? L("按已知价格估算"))
                             usageCard(title: L("会话次数"), value: rep.totalSessions.formatted(), sub: L("按日期和模型累计"))
                                 .help(L("同一会话在不同日期或使用多个模型时会分别计次。菜单栏按更新过的会话计数。"))
@@ -453,11 +455,16 @@ private struct UsageWorkspaceView: View {
 
                         TokenComparison(tokens: rep.totalTokens)
 
-                        // Daily Bar Chart
+                        // Usage trend
                         if browser.mode == "cost" && rep.totalCostUSD == nil && rep.totalTokens != nil {
                             Text(L("缺少匹配的模型价格，暂时无法估算费用")).foregroundStyle(.secondary)
-                        } else if let daily = rep.daily, !daily.isEmpty, rep.totalTokens != nil || rep.totalCostUSD != nil {
-                            DailyUsageChart(report: rep, metric: browser.mode == "cost" ? .cost : .tokens)
+                        } else if rep.totalTokens != nil || rep.totalCostUSD != nil {
+                            let trend = UsageTrend(report: rep)
+                            if !trend.points.isEmpty {
+                                UsageTrendChart(trend: trend, rangeNote: rep.dailyRangeNote,
+                                                metric: browser.mode == "cost" ? .cost : .tokens)
+                                    .id(rep.startDate)
+                            }
                         }
 
                         // Breakdown + Model & Project Rankings
@@ -484,7 +491,7 @@ private struct UsageWorkspaceView: View {
             await load()
         }
         .onChange(of: cache.snapshot) { old, new in
-            let changed = old.todayDate != new.todayDate || old.daily != new.daily ||
+            let changed = old.todayDate != new.todayDate || old.daily != new.daily || old.todayHourly != new.todayHourly ||
                 old.agents != new.agents || old.byAgentToday != new.byAgentToday ||
                 old.periodCostUSD != new.periodCostUSD || old.periodTokens != new.periodTokens
             if changed {
@@ -1213,9 +1220,17 @@ private struct RemoteStatus: View {
 // MARK: - Settings
 
 private struct SettingsWorkspaceView: View {
+    private static let appVersion: String = {
+        let bundle = Bundle.main
+        guard let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              !version.isEmpty else { return "—" }
+        guard let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              !build.isEmpty else { return version }
+        return "\(version) (\(build))"
+    }()
+
     let client: UnixSocketClient
     @ObservedObject var coreManager: CoreProcessManager
-
     @ObservedObject var cache: SnapshotCache
     @State private var config = DaemonConfig()
     @State private var newHostID = ""
@@ -1241,6 +1256,8 @@ private struct SettingsWorkspaceView: View {
         Form {
             StorageSettings(client: client)
             Section(L("通用")) {
+                LabeledContent(L("Marro 版本"), value: Self.appVersion)
+                    .textSelection(.enabled)
                 LanguagePicker()
                 ReportNotificationToggle()
                 LoginItemToggle()
@@ -1268,6 +1285,7 @@ private struct SettingsWorkspaceView: View {
                 LabeledContent(L("数据目录"), value: UnixSocketClient.defaultDataDir())
             }
 
+            MCPSettings(client: client, hostIDs: config.remoteTargets.map(\.hostID))
             SessionVisibilitySettings(client: client, hosts: cache.snapshot.hosts)
 
             Section(L("远端主机（SSH 只读访问）")) {

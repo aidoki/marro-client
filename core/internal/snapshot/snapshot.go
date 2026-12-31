@@ -151,6 +151,7 @@ type ProjectRankItem struct {
 
 // UsageReport powers the native SwiftUI Usage Dashboard workspace tab (GET /v1/usage).
 type UsageReport struct {
+	TodayHourly    []HourlyPoint        `json:"today_hourly,omitempty"`
 	Hourly         map[string][24]int64 `json:"hourly,omitempty"`
 	Days           int                  `json:"days"`
 	StartDate      string               `json:"start_date"`
@@ -238,7 +239,8 @@ func (b *Builder) Build(ctx context.Context) (*MenuBarSnapshot, error) {
 		return nil, err
 	}
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, b.loc)
-	overallHourly, agentHourly, err := b.todayHourly(ctx, todayStart, todayStart.AddDate(0, 0, 1), *prices)
+	agentHourly := make(map[string][]HourlyPoint)
+	overallHourly, err := b.todayHourly(ctx, todayStart, *prices, "", "", agentHourly)
 	if err != nil {
 		return nil, err
 	}
@@ -475,14 +477,9 @@ func (b *Builder) Build(ctx context.Context) (*MenuBarSnapshot, error) {
 			"7":  a.win7,
 			"30": a.win30,
 		}
-		if hrs, ok := agentHourly[a.summary.Agent]; ok {
-			a.summary.TodayHourly = hrs
-		} else {
-			emptyHrs := make([]HourlyPoint, 24)
-			for h := 0; h < 24; h++ {
-				emptyHrs[h].Hour = h
-			}
-			a.summary.TodayHourly = emptyHrs
+		a.summary.TodayHourly = agentHourly[a.summary.Agent]
+		if a.summary.TodayHourly == nil {
+			a.summary.TodayHourly = emptyHours()
 		}
 		if totalPeriodTok > 0 && a.summary.PeriodTokens != nil {
 			a.summary.Share = float64(*a.summary.PeriodTokens) / float64(totalPeriodTok)
@@ -500,7 +497,7 @@ func (b *Builder) Build(ctx context.Context) (*MenuBarSnapshot, error) {
 	return snap, nil
 }
 
-// BuildUsageReport computes a filtered usage dashboard report (7d / 30d / all) for GET /v1/usage.
+// BuildUsageReport includes today in the requested number of local calendar days. Zero selects all history.
 func (b *Builder) BuildUsageReport(ctx context.Context, days int, hostFilter, agentFilter string) (*UsageReport, error) {
 	return b.buildUsageReport(ctx, days, hostFilter, agentFilter, time.Now().In(b.loc))
 }
@@ -575,6 +572,9 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 	prices := b.prices.Load()
 
 	for _, r := range rows {
+		if r.Date > today {
+			continue
+		}
 		if hostFilter != "" && r.HostID != hostFilter {
 			continue
 		}
@@ -654,7 +654,8 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 			startMs = t.UnixMilli()
 		}
 	}
-	rep.Projects, rep.TotalProjects = b.queryTopProjects(ctx, startMs, hostFilter, agentFilter)
+	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, b.loc)
+	rep.Projects, rep.TotalProjects = b.queryTopProjects(ctx, startMs, tomorrow.UnixMilli(), hostFilter, agentFilter)
 	return rep, nil
 }
 
@@ -734,9 +735,9 @@ FROM sessions GROUP BY agent`, periodStartMs, periodStartMs, weekStartMs, weekSt
 	return s
 }
 
-func (b *Builder) queryTopProjects(ctx context.Context, startMs int64, hostFilter, agentFilter string) ([]ProjectRankItem, int64) {
-	where := "updated_at >= ?"
-	args := []any{startMs}
+func (b *Builder) queryTopProjects(ctx context.Context, startMs, endMs int64, hostFilter, agentFilter string) ([]ProjectRankItem, int64) {
+	where := "updated_at >= ? AND updated_at < ?"
+	args := []any{startMs, endMs}
 	if hostFilter != "" {
 		where += " AND host_id = ?"
 		args = append(args, hostFilter)

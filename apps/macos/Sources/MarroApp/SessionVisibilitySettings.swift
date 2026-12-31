@@ -101,6 +101,7 @@ struct SessionVisibilitySettings: View {
                 if previous.paths != next.paths { try WorkPreferences.syncPaths(next.paths) }
                 try BriefingGroups.sync(visibility: next)
                 next.save()
+                MCPSharing.shared.publish()
                 error = nil
             } catch {
                 preferences = previous

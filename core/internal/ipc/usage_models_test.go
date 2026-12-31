@@ -50,3 +50,55 @@ func TestUsageAllModelsOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageHourlyOnlyForTodayDashboard(t *testing.T) {
+	db, err := index.OpenClient(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	at := time.Date(now.Year(), now.Month(), now.Day(), 9, 30, 0, 0, time.Local)
+	tokens, cost := int64(120), 0.75
+	err = db.IngestBatch(t.Context(), index.IngestBatch{
+		Sessions: []index.SessionRow{{SessionID: "s", HostID: "local", Agent: "codex", NativeID: "s"}},
+		UsageEvents: []index.UsageEventRow{{
+			UsageEventID: "a", SessionID: "s", HostID: "local", Agent: "codex",
+			TS: at.UnixMilli(), DateLocal: at.Format(time.DateOnly), TotalTokens: &tokens, RecordedCost: &cost,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(db, nil, nil, snapshot.NewBuilder(db, ""), nil).Handler()
+	get := func(query string) snapshot.UsageReport {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/usage?"+query, nil))
+		var got snapshot.UsageReport
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: status %d, %s", query, w.Code, w.Body.String())
+		}
+		return got
+	}
+	today := get("days=1&host=local&agent=codex")
+	if len(today.TodayHourly) != 24 || today.Hourly != nil {
+		t.Fatalf("unexpected hourly dashboard data: %+v", today)
+	}
+	if today.TotalTokens == nil || *today.TotalTokens != tokens || today.TotalCostUSD == nil || *today.TotalCostUSD != cost {
+		t.Fatalf("unexpected dashboard totals: %+v", today)
+	}
+	hour := today.TodayHourly[9]
+	if hour.Hour != 9 || hour.Tokens == nil || *hour.Tokens != tokens || hour.CostUSD == nil || *hour.CostUSD != cost || hour.Events != 1 {
+		t.Fatalf("unexpected 09:00 reading: %+v", hour)
+	}
+	for _, query := range []string{"days=7", "days=30", "days=0"} {
+		if got := get(query); got.TodayHourly != nil || got.Hourly != nil {
+			t.Errorf("%s: unexpected hourly data", query)
+		}
+	}
+	shared := get("days=1&share=1")
+	if shared.TodayHourly != nil || shared.Hourly[shared.EndDate][9] != tokens {
+		t.Errorf("share should still return its comparison window: %+v", shared)
+	}
+}

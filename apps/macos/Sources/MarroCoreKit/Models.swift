@@ -209,6 +209,7 @@ public struct UsageReport: Codable, Equatable, Sendable {
     public let days: Int
     public let startDate: String
     public let endDate: String
+    public let todayHourly: [HourlyPoint]?
     public let hourly: [String:[Int64]]?
     public let hostFilter: String?
     public let agentFilter: String?
@@ -240,6 +241,7 @@ public struct UsageReport: Codable, Equatable, Sendable {
         case days
         case startDate = "start_date"
         case endDate = "end_date"
+        case todayHourly = "today_hourly"
         case hostFilter = "host_filter"
         case agentFilter = "agent_filter"
         case totalTokens = "total_tokens"

@@ -205,8 +205,9 @@ func TestUsageReportCalendarDaysAndAllTimeFilters(t *testing.T) {
 	insert(5, "remote", "pi", 80)
 	insert(0, "local", "pi", 70)
 	insert(0, "remote", "pi", 10)
+	insert(-1, "remote", "pi", 200)
 
-	check := func(host, agent string, days, history, slots int, tokens, latest int64) {
+	check := func(host, agent string, days, history, slots int, tokens, latest int64) *UsageReport {
 		t.Helper()
 		report, err := b.buildUsageReport(t.Context(), days, host, agent, now)
 		if err != nil {
@@ -222,7 +223,23 @@ func TestUsageReportCalendarDaysAndAllTimeFilters(t *testing.T) {
 			report.Daily[slots-1].Date != day(0) || valOr0(report.Daily[slots-1].Tokens) != latest {
 			t.Fatalf("wrong daily range %q %q %d: %d days, last point %+v", host, agent, days, len(report.Daily), report.Daily[len(report.Daily)-1])
 		}
+		return report
 	}
+	for _, back := range []int{1, 0, -1} {
+		date := day(back)
+		midnight := time.Date(now.Year(), now.Month(), now.Day()-back, 0, 0, 0, 0, b.loc).UnixMilli()
+		if _, err := store.DB().Exec(`INSERT INTO sessions
+			(session_id, host_id, agent, native_id, title, repo_root, started_at, updated_at)
+			VALUES (?, 'local', 'pi', ?, ?, ?, ?, ?)`, date, date, date, date, midnight, midnight); err != nil {
+			t.Fatal(err)
+		}
+	}
+	today := check("", "", 1, 1, 1, 80, 80)
+	if today.TotalProjects != 1 || len(today.Projects) != 1 || today.Projects[0].Project != day(0) {
+		t.Fatalf("expected only today's project, got %+v", today.Projects)
+	}
+	check("remote", "pi", 1, 1, 1, 10, 10)
+	check("local", "codex", 1, 1, 1, 0, 0)
 	check("local", "pi", 7, 7, 7, 70, 70)
 	check("", "", 30, 30, 30, 160, 80)
 	check("local", "pi", 0, 365, 180, 2500370, 70)
