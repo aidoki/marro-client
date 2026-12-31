@@ -23,7 +23,10 @@ struct SessionDetailSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(detail?.session.Title ?? sessionID).font(.headline).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(detail?.session.Title ?? sessionID).font(.headline).lineLimit(1)
+                        SessionModeLabels(speed: detail?.session.Speed, persistent: detail?.session.Persistent)
+                    }
                     if let s = detail?.session {
                         Text([MarroFormat.agentDisplayName(s.Agent),s.HostID,s.Model,s.GitBranch].filter { !$0.isEmpty }.joined(separator: " · "))
                             .foregroundStyle(.secondary).font(.caption).lineLimit(1)
@@ -294,6 +297,7 @@ private struct SessionInsights: View {
                                 HStack {
                                     Text(MarroFormat.shortTime(fromUnixMs: event.TS))
                                     Text(event.Model).lineLimit(1)
+                                    SessionModeLabels(speed: event.Speed, multiplier: event.EstimatedMultiplier)
                                     Spacer()
                                     Text(L("输入 %@ · 输出 %@ · 缓存 %@", MarroFormat.tokens(event.Input), MarroFormat.tokens(event.Output), MarroFormat.tokens(event.CacheRead)))
                                 }.font(.caption)

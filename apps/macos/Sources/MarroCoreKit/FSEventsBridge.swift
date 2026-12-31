@@ -84,70 +84,6 @@ public final class FSEventsBridge: @unchecked Sendable {
         stop()
     }
 
-    /// Mirrors the source directory priorities used by Go Core before IPC is ready.
-    public static func defaultHarnessRoots(env: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        let home = env["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
-        var out: [String] = []
-
-        let codex: String
-        if let v = env["MARRO_CODEX_HOME"], !v.isEmpty {
-            codex = v
-        } else if let v = env["CODEX_HOME"], !v.isEmpty {
-            codex = (v as NSString).appendingPathComponent("sessions")
-        } else {
-            codex = (home as NSString).appendingPathComponent(".codex/sessions")
-        }
-
-        let claude: String
-        if let v = env["MARRO_CLAUDE_HOME"], !v.isEmpty {
-            claude = v
-        } else if let v = env["CLAUDE_CONFIG_DIR"], !v.isEmpty {
-            claude = (v as NSString).appendingPathComponent("projects")
-        } else {
-            claude = (home as NSString).appendingPathComponent(".claude/projects")
-        }
-
-        let pi: String
-        if let v = env["MARRO_PI_HOME"], !v.isEmpty {
-            pi = v
-        } else if let v = env["PI_CODING_AGENT_DIR"], !v.isEmpty {
-            pi = (v as NSString).appendingPathComponent("sessions")
-        } else {
-            pi = (home as NSString).appendingPathComponent(".pi/agent/sessions")
-        }
-
-        // Watch the containing directory so both the database and its WAL are covered.
-        let openCode: String
-        if let v = env["MARRO_OPENCODE_DB"], !v.isEmpty {
-            openCode = (v as NSString).deletingLastPathComponent
-        } else if let v = env["XDG_DATA_HOME"], !v.isEmpty {
-            openCode = (v as NSString).appendingPathComponent("opencode")
-        } else {
-            openCode = (home as NSString).appendingPathComponent(".local/share/opencode")
-        }
-        out.append(contentsOf: [codex, claude, pi, openCode])
-
-        // Antigravity root priority: MARRO_AGY_HOME -> ANTIGRAVITY_HOME -> default primary (+ optional secondary).
-        if let v = env["MARRO_AGY_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
-            out.append(v)
-        } else if let v = env["ANTIGRAVITY_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
-            out.append(v)
-        } else {
-            let agyPrimary = (home as NSString).appendingPathComponent(".gemini/antigravity-cli")
-            let agySecondary = (home as NSString).appendingPathComponent(".gemini/antigravity")
-            out.append(agyPrimary)
-            if FileManager.default.fileExists(atPath: agySecondary) {
-                out.append(agySecondary)
-            }
-            let t3Providers = (home as NSString).appendingPathComponent(".t3/userdata/providers/antigravity")
-            var isT3Dir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: t3Providers, isDirectory: &isT3Dir), isT3Dir.boolValue {
-                out.append(t3Providers)
-            }
-        }
-        return out
-    }
-
     @discardableResult
     public func start() -> Bool {
         stopStreamOnly()
@@ -229,18 +165,20 @@ public final class FSEventsBridge: @unchecked Sendable {
     }
 
     /// Replaces watched roots (e.g. after querying Core's GET /v1/roots) and triggers a catch-up rescan.
-    public func updateRoots(_ newRoots: [String]) {
+    public func updateRoots(_ newRoots: [String], rescanIfUnchanged: Bool = true) {
         let normalized = Self.normalizeRoots(newRoots)
         lock.lock()
+        guard !stopped else { lock.unlock(); return }
         let changed = Set(normalized) != Set(roots)
         if changed {
             roots = normalized
+            pendingPaths.removeAll()
+            pathRetryCounts.removeAll()
+            queue.async { [liveWatches] in liveWatches.stop() }
         }
         lock.unlock()
-        if changed {
-            _ = start()
-        }
-        requestCatchupRescan()
+        if changed { _ = start() }
+        if changed || rescanIfUnchanged { requestCatchupRescan() }
     }
 
     /// Marks that a catch-up rescan is needed (e.g. after IPC becomes ready or events were dropped).
@@ -306,7 +244,7 @@ public final class FSEventsBridge: @unchecked Sendable {
         let currentRoots = roots
         let relevant = paths.filter { path in
             currentRoots.contains { root in
-                path == root || path.hasPrefix(root + "/")
+                path == root || path.hasPrefix(root + "/") || (root.hasSuffix(".db") && path == root + "-wal")
             }
         }
         guard !relevant.isEmpty || droppedOrMustScan else {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"marro/core/internal/source"
 )
 
 // Detect the host's tools once per inventory. GNU find already has the metadata.
@@ -31,72 +33,143 @@ fi
 `
 
 func (p *SSHPuller) scanRoots(ctx context.Context, target RemoteTarget) (map[string][]RemoteFileStat, error) {
-	agents, cmd := inventoryCommand(target)
+	plan, cmd := p.inventoryCommand(target)
 	out, err := p.runner.Run(ctx, target.SSHAlias, cmd)
 	if err != nil {
 		return nil, err
 	}
-	return parseInventory(agents, out)
+	return parseInventory(plan, out)
 }
 
-func inventoryCommand(target RemoteTarget) ([]string, string) {
+// Keep a section for each binding, even when multiple formats share an agent.
+// A non-default target retains its explicit scope. Additional directories must
+// be opted into on that host, never inherited from the local machine.
+func defaultRemoteRoots(target RemoteTarget) []SourceRoot {
 	var agents []string
 	for agent := range target.Agents {
 		if agent != "opencode" {
 			agents = append(agents, agent)
 		}
 	}
-	if len(agents) == 0 {
+	sort.Strings(agents)
+	var plan []SourceRoot
+	defaults := source.DefaultAgents()
+	for _, agent := range agents {
+		root := target.Agents[agent]
+		add := func(path string, spec *source.Definition) {
+			plan = append(plan, SourceRoot{target.HostID, agent, path, spec})
+			if agent == "codex" && (spec == nil || spec.Kind() == source.Codex) {
+				if archive := codexArchiveRoot(path); archive != "" {
+					plan = append(plan, SourceRoot{target.HostID, agent, archive, spec})
+				}
+			}
+		}
+		if root != defaults[agent] || root == "" {
+			add(root, nil)
+			continue
+		}
+		for i := range source.Builtin.Sources {
+			spec := &source.Builtin.Sources[i]
+			if spec.Agent() != agent {
+				continue
+			}
+			for _, path := range spec.Roots {
+				add(path, spec)
+			}
+		}
+	}
+	return plan
+}
+
+func (p *SSHPuller) inventoryCommand(target RemoteTarget) ([]SourceRoot, string) {
+	plan := defaultRemoteRoots(target)
+	if p.collector != nil && target.HostID != "" && target.HostID != "local" {
+		plan = append(plan, CatalogRoots(p.collector.catalog.Load(), target.HostID)...)
+	}
+	if len(plan) == 0 {
 		return nil, ":"
 	}
-	sort.Strings(agents)
 	var script strings.Builder
 	script.WriteString(scanScript)
-	for i, agent := range agents {
-		// NUL cannot appear in a path. Empty sections represent absent/empty roots.
+	for i, r := range plan {
 		if i > 0 {
 			script.WriteString("printf '\\000'\n")
 		}
-		root := target.Agents[agent]
-		writeScanRoot(&script, agent, root)
-		if agent == "codex" {
-			if archive := codexArchiveRoot(root); archive != "" {
-				writeScanRoot(&script, agent, archive)
-			}
-		} else if agent == "agy" && root == "~/.gemini/antigravity-cli" {
-			writeScanRoot(&script, agent, "~/.gemini/antigravity")
-			fmt.Fprintf(&script, "for d in \"$HOME/.t3/userdata/providers/antigravity\"/*/antigravity-acp; do if [ -d \"$d\" ]; then scan \"$d\" -type f %s || exit 1; fi; done\n", RemoteFindNameFilter(agent))
-		}
+		writeScanRoot(&script, r)
 	}
-	return agents, "sh -c " + shellQuote(script.String())
+	return plan, "sh -c " + shellQuote(script.String())
 }
 
-func parseInventory(agents []string, out []byte) (map[string][]RemoteFileStat, error) {
-	if len(agents) == 0 && len(out) == 0 {
+func parseInventory(plan []SourceRoot, out []byte) (map[string][]RemoteFileStat, error) {
+	if len(plan) == 0 && len(out) == 0 {
 		return map[string][]RemoteFileStat{}, nil
 	}
 	sections := bytes.Split(out, []byte{0})
-	if len(sections) != len(agents) {
-		return nil, fmt.Errorf("remote inventory: got %d sections, expected %d", len(sections), len(agents))
+	if len(sections) != len(plan) {
+		return nil, fmt.Errorf("remote inventory: got %d sections, expected %d", len(sections), len(plan))
 	}
-	inventory := make(map[string][]RemoteFileStat, len(agents))
-	for i, agent := range agents {
+	inventory := make(map[string][]RemoteFileStat)
+	for i, r := range plan {
 		files, err := parseRemoteFileList(sections[i])
 		if err != nil {
-			return nil, fmt.Errorf("remote inventory %s: %w", agent, err)
+			return nil, fmt.Errorf("remote inventory %s: %w", r.Agent, err)
 		}
-		if agent == "codex" {
-			files = preferredRollouts(files, func(r RemoteFileStat) string { return r.Path })
+		for i := range files {
+			files[i].Spec = r.Spec
+			if r.Spec.Revision() != "" {
+				files[i].root = r.Root
+			}
 		}
-		inventory[agent] = files
+		agent := r.Agent
+		if r.Spec.Kind() == source.OrcaCodex || r.Spec.Kind() == source.OrcaPi {
+			// Neither a database nor its WAL may enter the JSONL tar reader.
+			agent = orcaJournalFiles + agent
+		}
+		inventory[agent] = append(inventory[agent], files...)
+	}
+	for agent, files := range inventory {
+		if !strings.HasPrefix(agent, orcaJournalFiles) {
+			inventory[agent] = preferredSources(agent, files)
+		}
 	}
 	return inventory, nil
 }
 
-func writeScanRoot(script *strings.Builder, agent, root string) {
-	expr := shellQuote(root)
-	if strings.HasPrefix(root, "~/") {
-		expr = `"$HOME/"` + shellQuote(root[2:])
+func writeScanRoot(script *strings.Builder, r SourceRoot) {
+	expr := shellQuote(r.Root)
+	if strings.HasPrefix(r.Root, "~/") {
+		expr = `"$HOME/"` + shellQuote(r.Root[2:])
 	}
-	fmt.Fprintf(script, "root=%s\nif [ -d \"$root\" ]; then scan \"$root\" -type f %s || exit 1; fi\n", expr, RemoteFindNameFilter(agent))
+	fmt.Fprintf(script, "root=%s\n", expr)
+	filter := RemoteFindNameFilter(r.Agent)
+	switch r.Spec.Kind() {
+	case source.Accounts:
+		fmt.Fprintf(script, `for acct in "$root"/*; do
+    if [ -L "$acct" ] || [ -L "$acct/home" ]; then continue; fi
+    for d in "$acct/home/sessions" "$acct/home/archived_sessions"; do
+        if [ -d "$d" ] && [ ! -L "$d" ]; then scan "$d" -type f %s || exit 1; fi
+    done
+done
+`, filter)
+		return
+	case source.T3:
+		fmt.Fprintf(script, `for parent in "$root"/*; do
+    d="$parent/antigravity-acp"
+    if [ ! -L "$parent" ] && [ -d "$d" ] && [ ! -L "$d" ]; then scan "$d" -type f %s || exit 1; fi
+done
+`, filter)
+		return
+	case source.OrcaCodex, source.OrcaPi:
+		script.WriteString(`if [ -f "$root" ] && [ ! -L "$root" ]; then
+    scan "$root" -type f || exit 1
+    if [ -f "$root-wal" ]; then scan "$root-wal" -type f; fi
+fi
+`)
+		return
+	case source.Counters:
+		filter = `-name '*.jsonl'`
+	case source.JSONL:
+		filter = "-name " + shellQuote(r.Spec.Match)
+	}
+	fmt.Fprintf(script, "if [ -d \"$root\" ]; then scan \"$root\" -type f %s || exit 1; fi\n", filter)
 }

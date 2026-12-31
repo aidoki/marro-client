@@ -1,7 +1,9 @@
 package adapters
 
 import (
+	"bufio"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -31,7 +33,36 @@ var (
 
 // SourceFiles returns the transcript files of one native id.
 func (p Pi) SourceFiles(native string) []string {
-	return findFiles(p.Root(), "*_"+escapeGlob(native)+".jsonl")
+	var out []string
+	for _, root := range p.Roots() {
+		for _, path := range findFiles(root, "*.jsonl") {
+			if strings.HasSuffix(filepath.Base(path), "_"+native+".jsonl") {
+				out = append(out, path)
+			} else if IsOMP(path) && IsOMPTranscript(path) && OMPWorkerParent(path) != "" && OMPHeaderID(path) == native {
+				out = append(out, path)
+			}
+		}
+	}
+	return out
+}
+
+func OMPHeaderID(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	s := bufio.NewScanner(f)
+	var lines [][]byte
+	for len(lines) < 2 && s.Scan() {
+		lines = append(lines, []byte(s.Text()))
+	}
+	return PiSessionID(lines)
+}
+
+func PiSessionID(lines [][]byte) string {
+	id, _ := piMeta(lines)["id"].(string)
+	return id
 }
 
 func piMeta(lines [][]byte) map[string]any {
@@ -39,19 +70,36 @@ func piMeta(lines [][]byte) map[string]any {
 		return map[string]any{}
 	}
 	rec, _ := decodeLine(lines[0])
+	// OMP reserves a fixed-width title row in front of the session header.
+	if rec["type"] == "title" && len(lines) > 1 {
+		rec, _ = decodeLine(lines[1])
+	}
 	if rec == nil || rec["type"] != "session" {
 		return map[string]any{}
 	}
 	return rec
 }
 
-func piStructure(meta map[string]any) Structure {
+func piSessionTitle(rec map[string]any) string {
+	switch rec["type"] {
+	case "session_info":
+		return firstNonEmpty(rec, "name")
+	case "title", "title_change":
+		return firstNonEmpty(rec, "title")
+	}
+	return ""
+}
+
+func piStructure(meta map[string]any, path string) Structure {
 	sub := meta["isSubagent"] == true
 	s := Structure{IsSubagent: &sub}
 	if path, ok := meta["parentSession"].(string); ok && path != "" {
 		if m := piFilename.FindStringSubmatch(filepath.Base(path)); m != nil {
 			s.ParentSessionID = ptr(MakeID("pi", m[2]))
 		}
+	}
+	if parent := OMPWorkerParent(path); parent != "" && (IsOMP(path) || !piFilename.MatchString(filepath.Base(path))) {
+		s.ParentSessionID, s.IsSubagent = ptr(MakeID("pi", parent)), ptr(true)
 	}
 	for _, k := range []string{"agentType", "agent_type"} {
 		if v, ok := meta[k].(string); ok && v != "" {
@@ -140,6 +188,13 @@ func piTitleNoise(text string) bool {
 	return strings.HasPrefix(s, "[tool") || s == ""
 }
 
+func piReasoningTokens(m map[string]any) *int64 {
+	if n := jsonCount(m["reasoning"]); n != nil {
+		return n
+	}
+	return jsonCount(m["reasoningTokens"])
+}
+
 func piUsage(v any) *Usage {
 	m := asMap(v)
 	if m == nil {
@@ -147,7 +202,7 @@ func piUsage(v any) *Usage {
 	}
 	u := &Usage{InputTokens: jsonCount(m["input"]), OutputTokens: jsonCount(m["output"]),
 		CacheReadTokens: jsonCount(m["cacheRead"]), CacheWriteTokens: jsonCount(m["cacheWrite"]),
-		ReasoningTokens: jsonCount(m["reasoning"])}
+		ReasoningTokens: piReasoningTokens(m)}
 	if u.empty() {
 		return nil
 	}
@@ -169,23 +224,31 @@ func piApplyModel(provider, model **string, src map[string]any, keys ...string) 
 // List summarizes every transcript file.
 func (p Pi) List() ([]Summary, error) {
 	var out []Summary
-	for _, path := range findFiles(p.Root(), "*.jsonl") {
+	var files []string
+	for _, root := range p.Roots() {
+		files = append(files, findFiles(root, "*.jsonl")...)
+	}
+	seen := map[string]bool{}
+	for _, path := range files {
+		if IsOMP(path) && !IsOMPTranscript(path) {
+			continue
+		}
 		f, err := readSourceFile(path)
 		if err != nil || f.Size == 0 {
 			continue
 		}
 		meta := piMeta(f.Lines)
 		native, _ := meta["id"].(string)
-		if native == "" {
+		if native == "" && !IsOMP(path) {
 			if m := piFilename.FindStringSubmatch(filepath.Base(path)); m != nil {
 				native = m[2]
 			}
 		}
-		if native == "" {
+		if native == "" || seen[native] {
 			continue
 		}
 		s := Summary{ID: MakeID("pi", native), Agent: "pi", Title: DefaultTitle, StartedAt: f.Ctime, UpdatedAt: f.Mtime,
-			Structure: piStructure(meta), SourcePath: path}
+			Structure: piStructure(meta, path), SourcePath: path}
 		if t := ParseTime(meta["timestamp"]); t != nil {
 			s.StartedAt = *t
 		}
@@ -199,10 +262,8 @@ func (p Pi) List() ([]Summary, error) {
 			if rec == nil {
 				continue
 			}
-			if rec["type"] == "session_info" {
-				if name, ok := rec["name"].(string); ok && strings.TrimSpace(name) != "" {
-					s.Title, titled = name, true
-				}
+			if name := piSessionTitle(rec); strings.TrimSpace(name) != "" {
+				s.Title, titled = name, true
 				continue
 			}
 			if rec["type"] == "model_change" {
@@ -227,6 +288,10 @@ func (p Pi) List() ([]Summary, error) {
 				titled = true
 			}
 		}
+		if IsOMP(path) && count == 0 {
+			continue
+		}
+		seen[native] = true
 		s.MessageCount = ptr(count)
 		out = append(out, s)
 	}
@@ -252,7 +317,7 @@ func (Pi) parse(native string, f *sourceFile) *Session {
 	sessionID := MakeID("pi", native)
 	meta := piMeta(f.Lines)
 	s := &Session{Summary: Summary{ID: sessionID, Agent: "pi", Title: DefaultTitle, StartedAt: f.Ctime, UpdatedAt: f.Mtime,
-		Structure: piStructure(meta), SourcePath: f.Path}}
+		Structure: piStructure(meta, f.Path), SourcePath: f.Path}}
 	if t := ParseTime(meta["timestamp"]); t != nil {
 		s.StartedAt = *t
 	}
@@ -272,8 +337,8 @@ func (Pi) parse(native string, f *sourceFile) *Session {
 			continue
 		}
 		switch rec["type"] {
-		case "session_info":
-			if name, ok := rec["name"].(string); ok && strings.TrimSpace(name) != "" {
+		case "session_info", "title", "title_change":
+			if name := piSessionTitle(rec); strings.TrimSpace(name) != "" {
 				s.Title, titled = name, true
 			}
 			continue

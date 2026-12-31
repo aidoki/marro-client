@@ -189,7 +189,7 @@ func (s *Store) ReportMembership(ctx context.Context, raw []byte, excluded []Ses
 	var candidates []SessionListing
 	for rows.Next() {
 		var r SessionListing
-		if err := rows.Scan(&r.ID, &r.Host, &r.Agent, &r.Title, &r.Project, &r.Branch, &r.Model, &r.Outcome, &r.Parent, &r.Subagent, &r.Started, &r.Updated, &r.Role, &r.Trigger, &r.Cwd, &r.RepoRoot, &r.Hidden); err != nil {
+		if err := rows.Scan(r.scanFields(&r.Cwd, &r.RepoRoot, &r.Hidden)...); err != nil {
 			return nil, err
 		}
 		if want[r.ID] {

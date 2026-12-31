@@ -13,6 +13,7 @@ import (
 
 	"marro/core/internal/adapters"
 	"marro/core/internal/index"
+	"marro/core/internal/source"
 )
 
 // TrajectoryRecord is only used by the detail endpoint. Inputs never enter the index.
@@ -146,9 +147,24 @@ func applySource(sessionID, path string, source *adapters.Session, out []Traject
 
 func (p *SSHPuller) readTrajectory(ctx context.Context, s *index.SessionRow, matchLegacy func(string, string) bool) *adapters.Session {
 	path := s.SourcePath
+	var spec *source.Definition
+	mapped := func(lines [][]byte) *adapters.Session {
+		src, _, err := adapters.ParseMapped(spec, s.SourcePath, lines)
+		if err != nil || src.ID != adapters.MakeID(s.Agent, s.NativeID) {
+			return nil
+		}
+		return src
+	}
+	if (s.Agent == "codex" || s.Agent == "pi") && adapters.IsOrcaJournal(path) {
+		return p.orcaTrajectory(ctx, s)
+	}
 	if s.HostID == "local" {
 		root, ok := p.collector.matchRootForPath(path)
 		if !ok || root.Agent != s.Agent {
+			return nil
+		}
+		spec = root.Spec
+		if spec.Revision() != "" && !matchesAgentPath(s.Agent, path, spec) {
 			return nil
 		}
 		resolved, e := filepath.EvalSymlinks(path)
@@ -175,12 +191,25 @@ func (p *SSHPuller) readTrajectory(ctx context.Context, s *index.SessionRow, mat
 		if filepath.Base(s.HostID) != s.HostID || s.HostID == ".." || s.HostID == "." {
 			return nil
 		}
+		var alias, inode, token string
+		var size int64
+		err := p.store.DB().QueryRowContext(ctx, `SELECT c.inode,COALESCE(c.cursor_token,''),c.file_size,COALESCE(h.ssh_alias,'')
+            FROM source_cursors c LEFT JOIN hosts h ON h.host_id=c.host_id AND h.enabled=1 AND h.kind='ssh'
+            WHERE c.host_id=? AND c.agent=? AND c.source_path=? AND c.status='active'
+            ORDER BY c.updated_at DESC,c.rowid DESC LIMIT 1`, s.HostID, s.Agent, path).Scan(&inode, &token, &size, &alias)
+		if err != nil {
+			return nil
+		}
+		var meta remoteCursorMeta
+		_ = json.Unmarshal([]byte(token), &meta)
+		if meta.Reader != "" || strings.HasPrefix(s.Agent, "custom-") {
+			spec = p.collector.remoteDefinition(s.HostID, s.Agent, meta)
+			if spec == nil || !matchesAgentPath(s.Agent, path, spec) {
+				return nil
+			}
+		}
 		if p.store.CompactRecords() {
-			var alias string
-			var size int64
-			err := p.store.DB().QueryRowContext(ctx, `SELECT h.ssh_alias,c.file_size FROM source_cursors c JOIN hosts h USING(host_id)
-                WHERE c.host_id=? AND c.agent=? AND c.source_path=? AND c.status='active' AND h.enabled=1 AND h.kind='ssh' ORDER BY c.updated_at DESC LIMIT 1`, s.HostID, s.Agent, path).Scan(&alias, &size)
-			if err != nil || alias == "" || !filepath.IsAbs(path) || size <= 0 || size > 256<<20 {
+			if alias == "" || !filepath.IsAbs(path) || size <= 0 || size > 256<<20 {
 				return nil
 			}
 			ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -193,16 +222,14 @@ func (p *SSHPuller) readTrajectory(ctx context.Context, s *index.SessionRow, mat
 			if err != nil {
 				return nil
 			}
+			if spec.Kind() == source.JSONL {
+				return mapped(lines)
+			}
 			source, err := adapters.TrajectoryFromLines(s.Agent, s.NativeID, path, lines, matchLegacy)
 			if err != nil {
 				return nil
 			}
 			return source
-		}
-		var inode string
-		err := p.store.DB().QueryRowContext(ctx, `SELECT inode FROM source_cursors WHERE host_id=? AND agent=? AND source_path=? AND status='active' ORDER BY updated_at DESC,rowid DESC LIMIT 1`, s.HostID, s.Agent, path).Scan(&inode)
-		if err != nil {
-			return nil
 		}
 		path = p.mirrorFilePath(s.HostID, s.Agent, path, inode)
 	}
@@ -224,7 +251,16 @@ func (p *SSHPuller) readTrajectory(ctx context.Context, s *index.SessionRow, mat
 		}
 	}
 	var src *adapters.Session
-	if p.store.CompactRecords() && s.Agent == "codex" && info.Size() > 64<<20 && strings.HasSuffix(path, ".jsonl") {
+	if spec.Kind() == source.JSONL {
+		if info.Size() > source.MaxLogBytes {
+			return nil
+		}
+		lines, _, e := adapters.ReadAllLinesDecompressed(path, false)
+		if e != nil {
+			return nil
+		}
+		src = mapped(lines)
+	} else if p.store.CompactRecords() && s.Agent == "codex" && info.Size() > 64<<20 && strings.HasSuffix(path, ".jsonl") {
 		src, err = largeCodex(ctx, path, s.NativeID, info)
 	} else {
 		src, err = adapters.ReadMatchingTrajectory(s.Agent, s.NativeID, path, matchLegacy)

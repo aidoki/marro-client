@@ -19,6 +19,7 @@ import (
 	"marro/core/internal/adapters"
 	"marro/core/internal/i18n"
 	"marro/core/internal/index"
+	"marro/core/internal/source"
 )
 
 // SSHRunner executes read-only commands on a remote host via system ssh.
@@ -79,13 +80,19 @@ type RemoteTarget struct {
 
 // RemoteFileStat describes one remote file entry returned by inventory probing.
 type RemoteFileStat struct {
-	Inode   string
-	Size    int64
-	MtimeNs int64
-	Path    string
+	root      string
+	inventory map[string]*source.Definition
+	Spec      *source.Definition
+	Inode     string
+	Size      int64
+	MtimeNs   int64
+	Path      string
 }
 
 type remoteCursorMeta struct {
+	Root        string      `json:"root,omitempty"`
+	Session     string      `json:"session,omitempty"`
+	Reader      string      `json:"reader,omitempty"`
 	State       cursorState `json:"parser"`
 	Recount     bool        `json:"recount,omitempty"`
 	ContentHash string      `json:"content_hash,omitempty"`
@@ -219,6 +226,11 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 	for agent := range target.Agents {
 		agents = append(agents, agent)
 	}
+	for agent := range inventory {
+		if _, ok := target.Agents[agent]; !ok && !strings.HasPrefix(agent, orcaJournalFiles) {
+			agents = append(agents, agent)
+		}
+	}
 	priority := map[string]int{"pi": 0, "opencode": 1, "codex": 2, "claude": 3, "agy": 4}
 	sort.Slice(agents, func(i, j int) bool { return priority[agents[i]] < priority[agents[j]] })
 	for _, agent := range agents {
@@ -237,9 +249,9 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 		if err != nil {
 			return stats, err
 		}
-		activeByPath := map[string][]index.SourceCursor{}
-		for _, c := range activeCursors {
-			activeByPath[c.SourcePath] = append(activeByPath[c.SourcePath], c)
+		activeByPath, replay := groupCursors(activeCursors)
+		if err := p.collector.prepareCopies(ctx, target.HostID, agent, files, activeCursors, replay); err != nil {
+			return stats, err
 		}
 		seen := map[string]bool{}
 
@@ -248,6 +260,13 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 		var tails map[int]tailChunk
 		var nextBatch int
 		for i, rf := range files {
+			if rf.Spec.Kind() == source.JSONL && rf.Size > source.MaxLogBytes {
+				stats.Errors++
+				if firstIngestErr == nil {
+					firstIngestErr = fmt.Errorf("mapped log exceeds 64 MiB")
+				}
+				continue
+			}
 			if time.Since(lastReport) >= 3*time.Second {
 				progress(ctx)
 				if p.OnProgress != nil {
@@ -268,9 +287,16 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 			if err != nil {
 				return stats, err
 			}
+			reactivate := cur != nil && (cur.Status != "active" || replay[rf.Path])
+			if reactivate {
+				cur = nil
+			}
 			var rMeta remoteCursorMeta
 			if cur != nil && cur.CursorToken != "" {
 				_ = json.Unmarshal([]byte(cur.CursorToken), &rMeta)
+			}
+			if cur != nil && (rMeta.Reader != rf.Spec.Revision() || rMeta.Root != rf.root) {
+				reactivate, cur, rMeta = true, nil, remoteCursorMeta{}
 			}
 
 			// Pending coarse one-shot recheck takes precedence over both fast-skip AND incremental append,
@@ -280,7 +306,7 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 				if !pendingRecheck && !rMeta.Recount {
 					continue
 				}
-				if !p.store.CompactRecords() && !pendingRecheck && rMeta.Recount {
+				if !p.store.CompactRecords() && !pendingRecheck && rMeta.Recount && !requiresSnapshot(agent, rf.Path, rf.Spec) {
 					mirror := p.mirrorFilePath(target.HostID, agent, rf.Path, rf.Inode)
 					if info, err := os.Stat(mirror); err == nil && info.Size() == rf.Size && info.ModTime().UnixNano() == rf.MtimeNs {
 						_, _, n, err := p.collector.recountUsage(ctx, *cur, mirror)
@@ -308,9 +334,9 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 			needCoarseHash := !isArchive && (isCoarseActiveMtime(rf.MtimeNs) || pendingRecheck)
 			// Only attempt incremental append when no pending coarse recheck is active AND remote file grew.
 			fetched := false
-			forceReparse := rMeta.Recount
+			forceReparse := rMeta.Recount || reactivate
 			var latestContentHash string
-			if !isArchive && !pendingRecheck && cur != nil && cur.ByteOffset > 0 && rf.Size > cur.ByteOffset {
+			if !isArchive && !pendingRecheck && !requiresSnapshot(agent, rf.Path, rf.Spec) && cur != nil && cur.ByteOffset > 0 && rf.Size > cur.ByteOffset {
 				canAppend := rMeta.State.TailHash != "" && !rMeta.Recount
 				if !compact {
 					info, e := os.Stat(mirrorPath)
@@ -412,10 +438,8 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 			var recCount, usageCount int
 			if compact {
 				updated, recCount, usageCount, err = p.ingestRemote(ctx, target, agent, rf, cur, rMeta, data, overlapSize, latestContentHash)
-			} else if forceReparse {
-				updated, recCount, usageCount, err = p.collector.IngestFileForce(ctx, target.HostID, agent, mirrorPath, rf.Path)
 			} else {
-				updated, recCount, usageCount, err = p.collector.IngestFile(ctx, target.HostID, agent, mirrorPath, rf.Path)
+				updated, recCount, usageCount, err = p.collector.ingestFile(ctx, target.HostID, agent, mirrorPath, rf.Path, forceReparse, rf)
 			}
 			if err != nil {
 				stats.Errors++
@@ -440,6 +464,14 @@ func (p *SSHPuller) PullHost(ctx context.Context, target RemoteTarget) (stats In
 			_ = p.syncRemoteCursorMeta(ctx, target.HostID, agent, mirrorPath, rf, nextMeta)
 		}
 
+		if agent == "codex" || agent == "pi" {
+			if err := p.pullOrca(ctx, target, agent, inventory[orcaJournalFiles+agent], seen, &stats); err != nil {
+				stats.Errors++
+				if firstIngestErr == nil {
+					firstIngestErr = err
+				}
+			}
+		}
 		for _, cur := range activeCursors {
 			if !seen[cur.SourcePath+"\x00"+cur.Inode] {
 				_ = p.store.MarkCursorStatus(ctx, target.HostID, agent, cur.SourcePath, cur.Inode, "missing")
@@ -583,8 +615,13 @@ func (p *SSHPuller) syncRemoteCursorMeta(ctx context.Context, hostID, agent, mir
 	if info, err := os.Stat(mirrorPath); err == nil {
 		if localCur, err := p.store.GetCursor(ctx, hostID, agent, rf.Path, fileInode(info)); err == nil && localCur != nil {
 			consumedOffset = localCur.ByteOffset
+			var state remoteCursorMeta
+			if json.Unmarshal([]byte(localCur.CursorToken), &state) == nil {
+				meta.Session = state.Session
+			}
 		}
 	}
+	meta.Reader, meta.Root = rf.Spec.Revision(), rf.root
 	tokenBytes, _ := json.Marshal(meta)
 	_, err := p.store.DB().ExecContext(ctx, `
 INSERT INTO source_cursors(

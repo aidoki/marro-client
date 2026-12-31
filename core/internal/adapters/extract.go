@@ -17,6 +17,8 @@ import (
 
 // UsageFact is one deduplicated raw usage event emitted by an adapter source.
 type UsageFact struct {
+	Speed                   string
+	Persistent              bool
 	TotalTokens             *int64
 	DedupKey                string
 	Provider                string
@@ -313,6 +315,8 @@ func usageFacts(agent string, fallbackTime time.Time, read func(func([]usageSamp
 				key = fmt.Sprintf("%s#%d", baseKey, seenKey[baseKey])
 			}
 			out = append(out, UsageFact{
+				Speed:                   s.speed,
+				Persistent:              s.persistent,
 				DedupKey:                key,
 				Provider:                prov,
 				Model:                   model,

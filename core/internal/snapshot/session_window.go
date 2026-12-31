@@ -48,18 +48,17 @@ func (b *Builder) sessionWindowUsageAt(ctx context.Context, window string, now t
 
 	rows, err := b.store.DB().QueryContext(ctx, `
 WITH scoped AS (
-    SELECT session_id, agent, COALESCE(model,'') AS model,
-           CASE WHEN recorded_currency IS NULL OR recorded_currency IN ('','USD')
-                THEN recorded_cost END AS usd,
-           `+index.EventTokensSQL+` AS tok,
+    SELECT session_id, agent, COALESCE(model,'') AS model, cost_multiplier,
+           `+index.RecordedUSDSQL+` AS usd,
+           `+index.EventCountSQL+` AS event_count, `+index.EventTokensSQL+` AS tok,
            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
     FROM usage_events `+where+`
 )
-SELECT session_id, agent, model, COUNT(*), SUM(tok), SUM(usd),
+SELECT session_id, agent, model, cost_multiplier, SUM(event_count), SUM(tok), SUM(usd),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
 FROM scoped
-GROUP BY session_id, agent, model, usd IS NULL`, args...)
+GROUP BY session_id, agent, model, cost_multiplier, usd IS NULL`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,16 +68,17 @@ GROUP BY session_id, agent, model, usd IS NULL`, args...)
 	out := map[string]SessionWindowUsage{}
 	for rows.Next() {
 		var sid, agent, model string
+		var multiplier float64
 		var events, input, output, read, write int64
 		var tok *int64
 		var recorded *float64
-		if err := rows.Scan(&sid, &agent, &model, &events, &tok, &recorded, &input, &output, &read, &write); err != nil {
+		if err := rows.Scan(&sid, &agent, &model, &multiplier, &events, &tok, &recorded, &input, &output, &read, &write); err != nil {
 			return nil, err
 		}
 		acc := out[sid]
 		acc.Events += events
 		addTok(&acc.Tokens, tok)
-		estimated, _ := prices.estimateRowCost(agent, model, recorded, input, output, read, write)
+		estimated, _ := prices.estimateRowCost(agent, model, multiplier, recorded, input, output, read, write)
 		addCost(&acc.CostUSD, estimated)
 		out[sid] = acc
 	}

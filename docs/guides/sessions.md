@@ -71,6 +71,10 @@ Hover over a path to see it in full or use the copy button to copy the original 
 
 **Usage** defaults to the last 30 days. Choose **Today** to see hourly tokens or estimated costs since local midnight on this Mac. Select a bar to see the hour, amount and number of usage records. **7d**, **30d** and **All** show daily bars. Switching periods keeps your host and tool filters.
 
+In **By model**, an arrow after a model name means the current selection includes multiple speeds. Click the row to see tokens and cost for each speed above the blue bar. **Base** includes standard usage and records with no speed information. The bar always represents the model’s total tokens. Switching speeds does not add session entries.
+
+**By project** ranks projects by tokens and shows active sessions, tokens and cost. Each session counts once per project. For sessions spanning multiple days, only usage in the selected period contributes to tokens and cost. Marro uses recorded USD charges first and estimates the rest at known rates. A dash means no charge or estimate is available. A known zero appears as **$0.00**.
+
 The menu compares tokens for the selected period with the estimated length of a book. The time range stays in place while the number of copies and book title scroll up every five seconds. The menu picks a different book each time you open it. The usage dashboard uses the filtered total. Hover to pause and see the estimate behind it. VoiceOver focus and the system Reduce Motion setting also pause rotation.
 
 In the menu and usage dashboard, a light orange background marks Saturdays and Sundays on daily charts. Focus the Usage chart and press the Left or Right Arrow key to inspect hours or dates. Press Esc to return to the peak. A dash marks a positive value too small to draw as a full bar. A dot indicates zero, and a gap indicates an unknown amount. **All** includes the entire date range in totals. The daily trend, peak and active day count in share cards use up to 180 days of detail and indicate when the range is shorter than the total. The share heatmap shows up to 91 days.
@@ -100,6 +104,8 @@ Select multiple agents and filter by host, period or keyword. Switch the ring be
 The 56-day heatmap counts usage events in UTC. The seven-day bars show tokens. Click a day to override the period and click again to clear it. Sort session cards by latest context and open a card to compare cumulative and incremental visible context. Select a prompt to jump to its position in the trajectory.
 
 ### Inspect one turn
+
+Fast, Ultrafast and Persistent badges beside the session title reflect the latest response with recorded usage. Standard speed and missing speed data have no speed badge. If you change speed, Marro uses the latest setting when each usage record arrives. Requests in flight during a switch can fall on either side. Expand individual usage records in Insights to see any multiplier applied to an estimate. Provider-reported USD amounts stay unchanged. Persistent has no separate multiplier.
 
 In a session's Insights tab, each bar sums recorded usage for one user turn. Select a bar to see its value or open the corresponding trajectory. Unmatched events are reported separately.
 
@@ -175,6 +181,12 @@ A model without a recorded reasoning level can match several entries. Each entry
 
 The remaining tools show short guides. Links open in your browser. Toolbox does not send conversation content to these sites.
 
+
+## Missing sessions from another client
+
+Open **Settings → General → Session Sources** to see the local folders. For a new location, choose the matching session format, click **Add Folder…**, then preview and apply. For a different JSONL layout, **Import Rules…** accepts a [source document](../examples/session-sources.json). See the [collection rules](../subsystems/harness.md).
+
+Clients that open an existing session need no additional source. Removing a local source stops collection and keeps historical usage.
 
 ## macOS work timeline
 

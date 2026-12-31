@@ -8,7 +8,7 @@ The first read checks for the remote user's `~/.marro/run/core.sock` and curl. T
 
 * If no Core is running, the same command enumerates the requested directories. A Core without the index endpoint (404) or with a different set of source paths (409) also falls back to file collection before the first successful index page.
 * Newly added macOS targets set `discover_sources` to true. A compatible Core returns all its configured local sources, including both Antigravity roots when present. The saved `agents` paths remain available for legacy peers and file collection.
-* Existing targets without this flag and targets with `discover_sources: false` request only the paths in `agents`. Use this mode to restrict the scope. Codex includes the sibling archived_sessions directory. OpenCode matches the database file. Neither mode re-exports imported machines.
+* For index transfers, targets without this flag and targets with `discover_sources: false` request only the paths in `agents`. Use this mode to restrict the scope. Codex includes the sibling archived_sessions directory. OpenCode matches the database file. Neither mode re-exports imported machines.
 * After the first index page, temporary unavailability keeps the previous data and retries on the next poll. Start the remote Core again to resume. Changing the alias or configured paths starts a fresh negotiation.
 
 ## Index protocol
@@ -33,6 +33,12 @@ FROM peer_transfers ORDER BY id DESC LIMIT 20;
 
 ## File collection
 
+The [source catalog](harness.md#source-catalog) supplies the reader for each inventory section. An extra rule with `host_id` only applies to file reads from the configured target with that ID. Local additions never expand remote targets. Preview checks the rules without running SSH. When using peer index transfers, configure additions on the source machine instead.
+
 One shell command lists all file sources, including Codex archives. GNU find prints metadata directly. Other hosts batch paths into stat invocations. Every poll still enumerates matching files. OpenCode continues to use its separate read-only SQLite export via Python 3.
+
+For file collection, the standard roots `~/.codex/sessions`, `~/.pi/agent/sessions` and `~/.gemini/antigravity-cli` also discover the corresponding [launcher sources](harness.md#sessions-started-by-orca-t3-code-and-paseo). Custom roots stay scoped to their configured paths and existing archive rules. A remote Core serving its own index needs the same launcher support and source discovery enabled on the receiving target.
+
+Orca journal reads use the remote Python 3 standard library and SQLite JSON functions. The inventory tracks the database and its WAL. A read-only query returns only selected message fields for changed sessions, or the requested native ID when opening a conversation. The database and WAL stay on the source machine. A changed Orca counter file or Oh My Pi transcript is read from the start because the launcher can repeat checkpoints or rewrite a title in place.
 
 For ordinary appends, each batch contains at most 64 tails and 8 MiB including overlaps. Reads stop at the observed length. Short batches retry individually. Each tail must match up to 512 bytes of the previous mirror before appending. A mismatch triggers a full read of that file.

@@ -12,7 +12,7 @@ import (
 type countingShell struct{ batches, tails int }
 
 func (s *countingShell) Run(ctx context.Context, alias, cmd string) ([]byte, error) {
-	if strings.HasPrefix(cmd, "tar ") {
+	if strings.HasPrefix(cmd, "COPYFILE_DISABLE=1 tar ") {
 		s.batches++
 	}
 	if strings.HasPrefix(cmd, "tail ") {

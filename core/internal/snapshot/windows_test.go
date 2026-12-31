@@ -249,3 +249,112 @@ func TestUsageReportCalendarDaysAndAllTimeFilters(t *testing.T) {
 	}
 	check("local", "pi", 0, 180, 180, 370, 70)
 }
+
+func TestProjectRowsUseOnlySelectedUsage(t *testing.T) {
+	ctx := t.Context()
+	s, err := index.OpenClient(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := NewBuilder(s, "")
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, b.loc)
+	session := func(id, host, agent, repo string) index.SessionRow {
+		return index.SessionRow{SessionID: id, NativeID: id, HostID: host, Agent: agent,
+			RepoRoot: repo, Cwd: "/nested", UpdatedAt: now.UnixMilli()}
+	}
+	data := index.IngestBatch{Sessions: []index.SessionRow{
+		session("a", "local", "codex", "/app"),
+		session("b", "local", "codex", "/app"),
+		session("c", "local", "codex", "/free"),
+		session("d", "local", "codex", ""),
+		session("e", "remote", "codex", "/app"),
+		session("f", "local", "pi", "/app"),
+	}}
+	event := func(i int, key string, age int, n int64, cost *float64) {
+		sess := data.Sessions[i]
+		when := now.AddDate(0, 0, -age)
+		data.UsageEvents = append(data.UsageEvents, index.UsageEventRow{
+			UsageEventID: sess.SessionID + ":" + key, SessionID: sess.SessionID, HostID: sess.HostID,
+			Agent: sess.Agent, DateLocal: when.Format(time.DateOnly), TS: when.UnixMilli(),
+			Model: "unpriced", TotalTokens: &n, RecordedCost: cost,
+		})
+	}
+	paid, free := 1.25, 0.0
+	event(0, "earlier", 7, 900, &paid)
+	event(0, "one", 0, 120, &paid)
+	event(0, "two", 0, 5, nil)
+	event(1, "one", 0, 15, &paid)
+	event(2, "one", 0, 100, &free)
+	event(3, "one", 0, 20, nil)
+	event(4, "one", 0, 250, &paid)
+	event(5, "one", 0, 10, &paid)
+	if err := s.IngestBatch(ctx, data); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		days             int
+		host, agent      string
+		sessions, tokens int64
+		cost             float64
+	}{
+		{7, "local", "codex", 2, 140, 2.50},
+		{30, "local", "codex", 2, 1040, 3.75},
+		{1, "", "codex", 3, 390, 3.75},
+		{1, "local", "", 3, 150, 3.75},
+		{0, "", "", 4, 1300, 6.25},
+	} {
+		rep, err := b.buildUsageReport(ctx, tc.days, tc.host, tc.agent, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Projects) != 3 || rep.TotalProjects != 3 {
+			t.Fatalf("%+v: expected three projects, got %+v", tc, rep.Projects)
+		}
+		app, zero, unknown := rep.Projects[0], rep.Projects[1], rep.Projects[2]
+		if app.Project != "/app" || app.Sessions != tc.sessions || app.Tokens != tc.tokens || app.CostUSD == nil || *app.CostUSD != tc.cost ||
+			zero.Project != "/free" || zero.CostUSD == nil || *zero.CostUSD != 0 || unknown.Project != "/nested" || unknown.CostUSD != nil {
+			t.Fatalf("%+v: unexpected project totals %+v", tc, rep.Projects)
+		}
+		if sum := app.Tokens + zero.Tokens + unknown.Tokens; sum != valOr0(rep.TotalTokens) || rep.TotalCostUSD == nil || *rep.TotalCostUSD != tc.cost {
+			t.Fatalf("%+v: projects disagree with overall totals", tc)
+		}
+	}
+}
+
+func TestProjectPricesUseWholeRateGroupForRetainedCacheCounters(t *testing.T) {
+	s, err := index.OpenClient(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.Local)
+	ctx := t.Context()
+	b := NewBuilder(s, "")
+	// Some historical summaries have cache deltas larger than a session's
+	// inputs. The full project/model rate group still has valid counters.
+	var batch index.IngestBatch
+	for i, id := range []string{"a", "b"} {
+		batch.Sessions = append(batch.Sessions, index.SessionRow{SessionID: id, NativeID: id, HostID: "local", Agent: "codex",
+			RepoRoot: "/repo", UpdatedAt: now.UnixMilli()})
+		input := int64(1_000_000)
+		read := []int64{1_200_000, 300_000}[i]
+		includes := true
+		batch.UsageEvents = append(batch.UsageEvents, index.UsageEventRow{
+			SessionID: id, UsageEventID: id + ":~d1:2:1", HostID: "local", Agent: "codex", Model: "gpt-6.3-astra",
+			TS: now.UnixMilli(), DateLocal: now.Format(time.DateOnly), InputTokens: &input, CacheReadTokens: &read, InputIncludesCache: &includes,
+		})
+	}
+	if err := s.IngestBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := b.buildUsageReport(ctx, 0, "", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = 0.5*8 + 1.5*0.4
+	if len(rep.Projects) != 1 || rep.Projects[0].Sessions != 2 || rep.Projects[0].Tokens != 2_000_000 ||
+		rep.Projects[0].CostUSD == nil || *rep.Projects[0].CostUSD != want || rep.TotalCostUSD == nil || *rep.TotalCostUSD != want {
+		t.Fatalf("project dropped part of a priced group: %+v", rep.Projects)
+	}
+}

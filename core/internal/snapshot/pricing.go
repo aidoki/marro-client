@@ -224,11 +224,11 @@ func (b *Builder) EstimateBriefingCost(agent, model string, input, output, read,
 	return rate.estimate(input, output, read, write)
 }
 
-func (p priceTable) estimateRowCost(agent, model string, recorded *float64, input, output, read, write int64) (*float64, *float64) {
+func (p priceTable) estimateRowCost(agent, model string, multiplier float64, recorded *float64, input, output, read, write int64) (*float64, *float64) {
 	rate, ok := p.lookup(agent, model)
 	var savings *float64
 	if read > 0 && rate.Input != nil && rate.Read != nil && *rate.Read >= 0 && *rate.Input > *rate.Read {
-		s := float64(read) * (*rate.Input - *rate.Read) / 1e6
+		s := float64(read) * (*rate.Input - *rate.Read) * multiplier / 1e6
 		savings = &s
 	}
 	if recorded != nil && *recorded >= 0 && !math.IsInf(*recorded, 0) {
@@ -244,6 +244,7 @@ func (p priceTable) estimateRowCost(agent, model string, recorded *float64, inpu
 	if cost == nil {
 		return nil, nil
 	}
+	*cost *= multiplier
 	return cost, savings
 }
 

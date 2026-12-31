@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"marro/core/internal/adapters"
 	"marro/core/internal/index"
 	"marro/core/internal/outcome"
+	"marro/core/internal/source"
 )
 
 // SourceRoot describes one agent's root directory to collect from.
@@ -29,6 +31,7 @@ type SourceRoot struct {
 	HostID string
 	Agent  string
 	Root   string
+	Spec   *source.Definition
 }
 
 // permanentFileError marks non-retryable parse/corrupt archive errors so watchers do not spin forever.
@@ -54,6 +57,7 @@ type FileError struct {
 
 // IngestStats summarizes one ingest pass.
 type IngestStats struct {
+	FilesMatched int
 	FilesScanned int
 	FilesUpdated int
 	RecordsAdded int
@@ -63,6 +67,7 @@ type IngestStats struct {
 }
 
 type cursorState struct {
+	Reader       string                    `json:"reader,omitempty"`
 	Recount      bool                      `json:"recount,omitempty"`
 	TailHash     string                    `json:"tail_hash,omitempty"`
 	Seq          int                       `json:"seq,omitempty"`
@@ -71,6 +76,9 @@ type cursorState struct {
 
 // Collector manages incremental local ingestion and per-path fsnotify watching.
 type Collector struct {
+	scanMu           sync.Mutex
+	catalog          atomic.Pointer[source.Catalog]
+	rootsChanged     chan struct{}
 	counters         counterCache
 	store            *index.Store
 	roots            []SourceRoot
@@ -83,9 +91,10 @@ type Collector struct {
 // NewCollector creates a local incremental collector.
 func NewCollector(store *index.Store, roots []SourceRoot) *Collector {
 	return &Collector{
-		store: store,
-		roots: roots,
-		loc:   time.Local,
+		store:        store,
+		roots:        roots,
+		rootsChanged: make(chan struct{}, 1),
+		loc:          time.Local,
 	}
 }
 
@@ -95,10 +104,7 @@ func NewCollector(store *index.Store, roots []SourceRoot) *Collector {
 func (c *Collector) SetDynamicDefaultRoots(enabled bool) { c.dynamicDefaults = enabled }
 
 func (c *Collector) effectiveRoots() []SourceRoot {
-	if c.dynamicDefaults {
-		return DefaultLocalRoots()
-	}
-	return c.roots
+	return c.withExtraRoots(c.baseRoots())
 }
 
 // SetOnWatchUpdate runs after watcher deliveries and active-file reconciliation.
@@ -123,33 +129,17 @@ func (c *Collector) Roots() []string {
 	return out
 }
 
-// DefaultLocalRoots returns the local session sources.
-func DefaultLocalRoots() []SourceRoot {
-	var out []SourceRoot
-	out = append(out,
-		SourceRoot{HostID: "local", Agent: "codex", Root: (adapters.Codex{}).Root()},
-		SourceRoot{HostID: "local", Agent: "claude", Root: (adapters.Claude{}).Root()},
-		SourceRoot{HostID: "local", Agent: "pi", Root: (adapters.Pi{}).Root()},
-		SourceRoot{HostID: "local", Agent: "opencode", Root: filepath.Dir((adapters.OpenCode{}).DBPath())},
-	)
-	if archived := codexArchiveRoot((adapters.Codex{}).Root()); archived != "" {
-		out = append(out, SourceRoot{HostID: "local", Agent: "codex", Root: archived})
-	}
-	for _, r := range (adapters.Agy{}).Roots() {
-		out = append(out, SourceRoot{HostID: "local", Agent: "agy", Root: r})
-	}
-	return out
-}
-
 // SyncAll scans all configured roots grouped by (HostID, Agent) so multiple roots for
 // the same agent (e.g. dual Antigravity roots) never mark each other's cursors missing.
 func (c *Collector) SyncAll(ctx context.Context) (IngestStats, error) {
+	c.scanMu.Lock()
+	defer c.scanMu.Unlock()
 	var stats IngestStats
 	now := time.Now().UnixMilli()
 
 	type groupKey struct{ hostID, agent string }
 	var groupOrder []groupKey
-	grouped := map[groupKey][]string{}
+	grouped := map[groupKey][]SourceRoot{}
 	for _, sr := range c.effectiveRoots() {
 		if sr.Root == "" {
 			continue
@@ -158,7 +148,7 @@ func (c *Collector) SyncAll(ctx context.Context) (IngestStats, error) {
 		if _, ok := grouped[gk]; !ok {
 			groupOrder = append(groupOrder, gk)
 		}
-		grouped[gk] = append(grouped[gk], sr.Root)
+		grouped[gk] = append(grouped[gk], sr)
 	}
 
 	hostsSynced := map[string]bool{}
@@ -167,25 +157,28 @@ func (c *Collector) SyncAll(ctx context.Context) (IngestStats, error) {
 		if err != nil {
 			return stats, err
 		}
-		activeByPath := map[string][]index.SourceCursor{}
-		for _, cur := range activeCursors {
-			activeByPath[cur.SourcePath] = append(activeByPath[cur.SourcePath], cur)
-		}
+		activeByPath, replay := groupCursors(activeCursors)
 
 		seenActive := map[string]bool{}
 		anyRootExists := false
-		var paths []string
+		var paths []RemoteFileStat
 		for _, root := range grouped[gk] {
-			if _, err := os.Stat(root); err != nil {
+			if _, err := os.Stat(root.Root); err != nil {
 				continue
 			}
 			anyRootExists = true
-			paths = append(paths, discoverAgentFiles(gk.agent, root)...)
+			paths = append(paths, discoverAgentFiles(root, root.Root)...)
 		}
-		if gk.agent == "codex" {
-			paths = preferredRollouts(paths, func(p string) string { return p })
+		stats.FilesMatched += len(paths)
+		files := preferredSources(gk.agent, paths)
+		if err := c.prepareCopies(ctx, gk.hostID, gk.agent, files, activeCursors, replay); err != nil {
+			return stats, err
 		}
-		for _, path := range paths {
+		for _, file := range files {
+			if ctx.Err() != nil {
+				return stats, ctx.Err()
+			}
+			path := file.Path
 			stats.FilesScanned++
 			info, err := os.Stat(path)
 			if err != nil || !info.Mode().IsRegular() {
@@ -200,9 +193,12 @@ func (c *Collector) SyncAll(ctx context.Context) (IngestStats, error) {
 				}
 			}
 
-			updated, recCount, usageCount, err := c.IngestFile(ctx, gk.hostID, gk.agent, path, "")
+			updated, recCount, usageCount, err := c.ingestFile(ctx, gk.hostID, gk.agent, path, "", replay[path], file)
 			if err != nil {
 				stats.Errors++
+				if len(stats.FileErrors) < 20 {
+					stats.FileErrors = append(stats.FileErrors, FileError{Path: path, Error: err.Error(), Retryable: isRetryableIngestError(err)})
+				}
 				continue
 			}
 			if updated {
@@ -236,16 +232,16 @@ func (c *Collector) SyncAll(ctx context.Context) (IngestStats, error) {
 // - Same-length rewrite / truncation / prefix modification: re-reads from offset 0 and upserts in place.
 // - Archive (.gz/.zst): decompresses once and skips on unchanged subsequent scans.
 func (c *Collector) IngestFile(ctx context.Context, hostID, agent, localPath, canonicalSourcePath string) (bool, int, int, error) {
-	return c.ingestFile(ctx, hostID, agent, localPath, canonicalSourcePath, false)
+	return c.ingestFile(ctx, hostID, agent, localPath, canonicalSourcePath, false, RemoteFileStat{})
 }
 
 // IngestFileForce forces a full re-parse from offset 0 (used when SSH pull verified byte changes
 // even though coarse mtime, size, and trailing 512B hash happen to match).
 func (c *Collector) IngestFileForce(ctx context.Context, hostID, agent, localPath, canonicalSourcePath string) (bool, int, int, error) {
-	return c.ingestFile(ctx, hostID, agent, localPath, canonicalSourcePath, true)
+	return c.ingestFile(ctx, hostID, agent, localPath, canonicalSourcePath, true, RemoteFileStat{})
 }
 
-func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, canonicalSourcePath string, forceReparse bool) (bool, int, int, error) {
+func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, canonicalSourcePath string, forceReparse bool, file RemoteFileStat) (bool, int, int, error) {
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return false, 0, 0, err
@@ -257,6 +253,11 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 	if canonicalSourcePath != "" {
 		sourcePath = canonicalSourcePath
 	}
+	if file.Spec == nil {
+		r, _ := bindingForPath(c.localRoots(), hostID, agent, sourcePath)
+		file.Spec = r.Spec
+	}
+	spec := file.Spec
 	inode := fileInode(info)
 	isArchive := strings.HasSuffix(localPath, ".gz") || strings.HasSuffix(localPath, ".zst")
 	sourceKind := "jsonl"
@@ -271,6 +272,13 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 	mtimeNs := info.ModTime().UnixNano()
 	fileSize := info.Size()
 
+	if (agent == "codex" || agent == "pi") && adapters.IsOrcaJournal(sourcePath) {
+		if forceReparse {
+			cur = nil
+		}
+		return c.localOrca(ctx, index.SourceCursor{HostID: hostID, Agent: agent, SourcePath: sourcePath, Inode: inode, FileSize: fileSize, MtimeNs: mtimeNs}, cur)
+	}
+
 	if agent == "opencode" {
 		return c.ingestOpenCode(ctx, localPath, index.SourceCursor{
 			HostID: hostID, Agent: agent, SourcePath: sourcePath, Inode: inode, SourceKind: "sqlite", FileSize: fileSize, MtimeNs: mtimeNs,
@@ -278,10 +286,16 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 	}
 
 	var prevState cursorState
+	if cur != nil && cur.Status != "active" {
+		forceReparse = true
+	}
 	if cur != nil && cur.CursorToken != "" {
 		_ = json.Unmarshal([]byte(cur.CursorToken), &prevState)
 	}
 
+	if prevState.Reader != spec.Revision() || (prevState.Recount && requiresSnapshot(agent, sourcePath, spec)) {
+		forceReparse = true
+	}
 	if prevState.Recount && !forceReparse && cur.FileSize == fileSize && cur.MtimeNs == mtimeNs && cur.ByteOffset >= fileSize {
 		return c.recountUsage(ctx, *cur, localPath)
 	}
@@ -303,12 +317,26 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 		return false, 0, 0, nil
 	}
 
-	if agent == "codex" && codexArchive(sourcePath) && !strings.HasSuffix(sourcePath, ".gz") {
-		return c.ingestCodexArchive(ctx, localPath, index.SourceCursor{HostID: hostID, Agent: agent, SourcePath: sourcePath, Inode: inode}, info)
+	if requiresSnapshot(agent, sourcePath, spec) {
+		if spec.Kind() == source.JSONL && fileSize > source.MaxLogBytes {
+			return false, 0, 0, permanentFileError{fmt.Errorf("mapped log exceeds 64 MiB")}
+		}
+		raw, err := readRange(localPath, 0, fileSize)
+		if err != nil {
+			return false, 0, 0, err
+		}
+		return c.ingestSnapshot(ctx, index.SourceCursor{HostID: hostID, Agent: agent, SourcePath: sourcePath, Inode: inode, FileSize: fileSize, MtimeNs: mtimeNs}, raw, file)
 	}
 	native := adapters.NativeIDFromPath(agent, sourcePath)
 	if native == "" {
 		return false, 0, 0, nil
+	}
+	previous, skip, err := c.previousSource(ctx, hostID, agent, native, sourcePath)
+	if err != nil || skip {
+		return false, 0, 0, err
+	}
+	if agent == "codex" && codexArchive(sourcePath) && !strings.HasSuffix(sourcePath, ".gz") {
+		return c.ingestCodexArchive(ctx, localPath, index.SourceCursor{HostID: hostID, Agent: agent, SourcePath: sourcePath, Inode: inode}, info, replacesOrca(agent, previous), spec)
 	}
 
 	canonicalID := adapters.MakeHostID(agent, hostID, native)
@@ -316,7 +344,7 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 	if err != nil {
 		return false, 0, 0, err
 	}
-	forceReparse = forceReparse || checks != nil
+	forceReparse = forceReparse || checks != nil || (previous != "" && previous != sourcePath)
 	var lines [][]byte
 	var newOffset int64
 	var newLineCount int64
@@ -451,6 +479,11 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 		}
 	}
 
+	if startLine == 1 {
+		if err := adapters.CheckFolderLog(spec, native, lines); err != nil {
+			return false, 0, 0, permanentFileError{err}
+		}
+	}
 	var initPending []adapters.AgyPendingCall
 	if startLine > 1 {
 		initPending = prevState.PendingCalls
@@ -461,6 +494,7 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 	}
 
 	nextStateBytes, _ := json.Marshal(cursorState{
+		Reader:       spec.Revision(),
 		TailHash:     tailHash,
 		Seq:          seqOffset + len(sess.Records),
 		PendingCalls: nextPending,
@@ -497,6 +531,7 @@ func (c *Collector) ingestFile(ctx context.Context, hostID, agent, localPath, ca
 		return false, 0, 0, err
 	}
 	c.appendUsage(&batch, canonicalID, hostID, agent, usageFacts)
+	batch.ReplaceSessionData = !appended && (agent == "agy" || agent == "pi" || replacesOrca(agent, previous))
 	if checks != nil || prevState.Recount || replay || (agent == "codex" && !appended && len(usageFacts) > 0) {
 		batch.ReplaceUsageFor = canonicalID
 	}
@@ -526,12 +561,26 @@ func (c *Collector) commitUsageRecount(ctx context.Context, cur index.SourceCurs
 		return false, 0, 0, err
 	}
 	delete(token, "recount")
+	_, modesOnly := token["backfill_modes"]
+	delete(token, "backfill_modes")
 	b, err := json.Marshal(token)
 	if err != nil {
 		return false, 0, 0, err
 	}
 	cur.CursorToken = string(b)
 	batch := index.IngestBatch{ReplaceUsageFor: canonical, Cursors: []index.SourceCursor{cur}, AfterRecordsHook: c.afterRecordsHook}
+	if modesOnly {
+		batch.ReplaceUsageFor = ""
+		batch.ModeBackfill = &index.SessionRow{SessionID: canonical, HostID: cur.HostID, Agent: cur.Agent}
+	} else if cur.Agent == "codex" || cur.Agent == "claude" {
+		session, err := c.store.GetSession(ctx, canonical)
+		if err != nil {
+			return false, 0, 0, err
+		}
+		if session != nil {
+			batch.Sessions = []index.SessionRow{*session}
+		}
+	}
 	c.appendUsage(&batch, canonical, cur.HostID, cur.Agent, facts)
 	if err := c.store.IngestBatch(ctx, batch); err != nil {
 		return false, 0, 0, err
@@ -540,7 +589,23 @@ func (c *Collector) commitUsageRecount(ctx context.Context, cur index.SourceCurs
 }
 
 func (c *Collector) appendUsage(batch *index.IngestBatch, canonicalID, hostID, agent string, usageFacts []adapters.UsageFact) {
+	// The label follows the last response, not a settings change with no usage.
+	// Keep it on the header so daily retention cannot reorder the latest mode.
+	header := batch.ModeBackfill
+	if len(batch.Sessions) == 1 {
+		header = &batch.Sessions[0]
+	}
+	if (agent == "codex" || agent == "claude") && len(usageFacts) != 0 && header != nil {
+		last := usageFacts[len(usageFacts)-1]
+		header.Speed, header.Persistent = last.Speed, last.Persistent
+		if last.Speed == "" {
+			header.Speed = "standard"
+		}
+	}
 	for _, uf := range usageFacts {
+		if uf.Speed == "standard" {
+			uf.Speed = ""
+		}
 		tsMs := uf.Timestamp.UnixMilli()
 		dateLocal := uf.Timestamp.In(c.loc).Format(time.DateOnly)
 		batch.UsageEvents = append(batch.UsageEvents, index.UsageEventRow{
@@ -550,6 +615,7 @@ func (c *Collector) appendUsage(batch *index.IngestBatch, canonicalID, hostID, a
 			Agent:                   agent,
 			Provider:                uf.Provider,
 			Model:                   uf.Model,
+			Speed:                   uf.Speed,
 			TS:                      tsMs,
 			DateLocal:               dateLocal,
 			TotalTokens:             uf.TotalTokens,
@@ -652,7 +718,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 	}
 
 	watchedDirs := 0
-	for _, sr := range c.roots {
+	for _, sr := range c.localRoots() {
 		if sr.Root == "" {
 			continue
 		}
@@ -685,7 +751,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 
 			anyUpdated := false
 			for _, p := range paths {
-				sr, ok := c.matchRootForPath(p)
+				sr, p, ok := c.matchRootAndNormalize(p)
 				if !ok {
 					continue
 				}
@@ -695,7 +761,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 					}
 					p = strings.TrimSuffix(p, "-wal")
 				}
-				if !MatchesAgentFile(sr.Agent, filepath.Base(p)) {
+				if !matchesAgentPath(sr.Agent, p, sr.Spec) {
 					continue
 				}
 				if _, err := os.Stat(p); err != nil {
@@ -708,7 +774,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 					}
 					continue
 				}
-				if updated, _, _, err := c.IngestFile(ctx, sr.HostID, sr.Agent, p, ""); err == nil && updated {
+				if updated, _, _, err := c.ingestNotification(ctx, sr, p); err == nil && updated {
 					anyUpdated = true
 				}
 			}
@@ -729,7 +795,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 		}
 
 		reconcileRoots := func() {
-			for _, sr := range c.roots {
+			for _, sr := range c.localRoots() {
 				if sr.Root == "" {
 					continue
 				}
@@ -768,7 +834,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 					}
 					if d.IsDir() {
 						addWatchDir(p)
-					} else if d.Type().IsRegular() && MatchesAgentFile(sr.Agent, d.Name()) {
+					} else if d.Type().IsRegular() && matchesAgentPath(sr.Agent, p, sr.Spec) {
 						schedulePath(p)
 					}
 					return nil
@@ -817,6 +883,18 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 					}
 				}
 			case <-watcher.Errors:
+			case <-c.rootsChanged:
+				keep := map[string]bool{}
+				for _, r := range c.localRoots() {
+					keep[filepath.Clean(r.Root)] = true
+				}
+				for path := range mountedRootInodes {
+					if !keep[path] {
+						removeWatchSubtree(path)
+						delete(mountedRootInodes, path)
+					}
+				}
+				reconcileRoots()
 			case <-ticker.C:
 				reconcileRoots()
 				_, _ = c.ReconcileActive(ctx)
@@ -829,6 +907,7 @@ func (c *Collector) Watch(ctx context.Context, reconcileInterval time.Duration) 
 // IngestPaths ingests a specific set of changed paths reported by an external watcher
 // (such as macOS native FSEventStream) without scanning full root directory trees.
 func (c *Collector) IngestPaths(ctx context.Context, paths []string) (IngestStats, error) {
+	roots := c.effectiveRoots()
 	var stats IngestStats
 	seen := map[string]bool{}
 	for _, raw := range paths {
@@ -836,8 +915,7 @@ func (c *Collector) IngestPaths(ctx context.Context, paths []string) (IngestStat
 		if p == "" || seen[p] {
 			continue
 		}
-		p = filepath.Clean(p)
-		sr, mappedPath, ok := c.matchRootAndNormalize(p)
+		sr, mappedPath, ok := matchRootIn(roots, p)
 		if !ok {
 			continue
 		}
@@ -864,13 +942,13 @@ func (c *Collector) IngestPaths(ctx context.Context, paths []string) (IngestStat
 			continue
 		}
 		if info.IsDir() {
-			for _, f := range discoverAgentFiles(sr.Agent, p) {
+			for _, f := range preferredSources(sr.Agent, discoverAgentFiles(sr, p)) {
 				stats.FilesScanned++
-				updated, recs, usages, ierr := c.IngestFile(ctx, sr.HostID, sr.Agent, f, "")
+				updated, recs, usages, ierr := c.ingestFile(ctx, sr.HostID, sr.Agent, f.Path, "", false, f)
 				if ierr != nil {
 					stats.Errors++
 					stats.FileErrors = append(stats.FileErrors, FileError{
-						Path:      f,
+						Path:      f.Path,
 						Error:     ierr.Error(),
 						Retryable: isRetryableIngestError(ierr),
 					})
@@ -884,11 +962,11 @@ func (c *Collector) IngestPaths(ctx context.Context, paths []string) (IngestStat
 			}
 			continue
 		}
-		if !MatchesAgentFile(sr.Agent, filepath.Base(p)) {
+		if !matchesAgentPath(sr.Agent, p, sr.Spec) {
 			continue
 		}
 		stats.FilesScanned++
-		updated, recs, usages, ierr := c.IngestFile(ctx, sr.HostID, sr.Agent, p, "")
+		updated, recs, usages, ierr := c.ingestNotification(ctx, sr, p)
 		if ierr != nil {
 			stats.Errors++
 			stats.FileErrors = append(stats.FileErrors, FileError{
@@ -914,7 +992,8 @@ func (c *Collector) IngestPaths(ctx context.Context, paths []string) (IngestStat
 func (c *Collector) ReconcileActive(ctx context.Context) (IngestStats, error) {
 	var stats IngestStats
 	seenGroup := map[string]bool{}
-	for _, sr := range c.roots {
+	roots := c.effectiveRoots()
+	for _, sr := range roots {
 		key := sr.HostID + "\x00" + sr.Agent
 		if seenGroup[key] {
 			continue
@@ -925,13 +1004,17 @@ func (c *Collector) ReconcileActive(ctx context.Context) (IngestStats, error) {
 			return stats, err
 		}
 		for _, cur := range cursors {
+			r, ok := bindingForPath(roots, cur.HostID, cur.Agent, cur.SourcePath)
+			if !ok || !matchesAgentPath(cur.Agent, cur.SourcePath, r.Spec) || !r.allowsResolvedPath(cur.SourcePath, "") {
+				continue
+			}
 			stats.FilesScanned++
 			info, err := os.Stat(cur.SourcePath)
 			if err != nil {
 				_ = c.store.MarkCursorStatus(ctx, sr.HostID, sr.Agent, cur.SourcePath, cur.Inode, "missing")
 				continue
 			}
-			if sr.Agent != "opencode" && info.Size() == cur.FileSize && info.ModTime().UnixNano() == cur.MtimeNs && cur.ByteOffset >= info.Size() {
+			if cur.SourceKind != "sqlite" && info.Size() == cur.FileSize && info.ModTime().UnixNano() == cur.MtimeNs && cur.ByteOffset >= info.Size() {
 				continue
 			}
 			if updated, recs, usages, err := c.IngestFile(ctx, sr.HostID, sr.Agent, cur.SourcePath, ""); err == nil && updated {
@@ -956,12 +1039,19 @@ func (c *Collector) matchRootForPath(p string) (SourceRoot, bool) {
 // (e.g. macOS FSEventStream emitting /private/var/... when a root is configured under /var/...).
 // When matched via a symlinked alias, it returns the path rewritten under sr.Root so cursor keys stay canonical.
 func (c *Collector) matchRootAndNormalize(p string) (SourceRoot, string, bool) {
+	return matchRootIn(c.effectiveRoots(), p)
+}
+
+func matchRootIn(roots []SourceRoot, p string) (SourceRoot, string, bool) {
 	cleanP := filepath.Clean(p)
+	if db := strings.TrimSuffix(cleanP, "-wal"); adapters.IsOrcaJournal(db) {
+		cleanP = db
+	}
 	resolvedP := resolveExistingAncestor(cleanP)
 	bestLen := -1
 	var best SourceRoot
 	bestPath := cleanP
-	for _, sr := range c.roots {
+	for _, sr := range roots {
 		if sr.Root == "" {
 			continue
 		}
@@ -984,7 +1074,25 @@ func (c *Collector) matchRootAndNormalize(p string) (SourceRoot, string, bool) {
 			}
 		}
 	}
+	if bestLen >= 0 && !best.allowsResolvedPath(bestPath, resolvedP) {
+		return SourceRoot{}, "", false
+	}
 	return best, bestPath, bestLen >= 0
+}
+
+// Keep file notifications and cursor reconciliation within the same bounds as
+// WalkDir. A symlink below a selected folder must not add another source.
+func (r SourceRoot) allowsResolvedPath(path, resolved string) bool {
+	if r.Spec.Revision() == "" {
+		return true
+	}
+	if info, err := os.Lstat(r.Root); err != nil || !info.IsDir() {
+		return false
+	}
+	if resolved == "" {
+		resolved = resolveExistingAncestor(path)
+	}
+	return resolved == resolveExistingAncestor(r.Root)+strings.TrimPrefix(path, r.Root)
 }
 
 func resolveExistingAncestor(p string) string {
@@ -1026,7 +1134,10 @@ func buildIngestBatch(
 	}
 
 	cwd := deref(sess.Cwd)
-	repoRoot := detectRepoRoot(cwd)
+	repoRoot := cwd
+	if !strings.HasPrefix(agent, "custom-") {
+		repoRoot = detectRepoRoot(cwd)
+	}
 	parentID := ""
 	if sess.Structure.ParentSessionID != nil {
 		parentID = qualifySessionRef(hostID, *sess.Structure.ParentSessionID)
@@ -1151,15 +1262,16 @@ func buildIngestBatch(
 	return batch
 }
 
-func discoverAgentFiles(agent, root string) []string {
+func discoverAgentFiles(sr SourceRoot, root string) []RemoteFileStat {
+	agent := sr.Agent
 	if agent == "opencode" {
 		path := filepath.Join(root, openCodeFilename())
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return []string{path}
+			return []RemoteFileStat{{Path: path, Spec: sr.Spec}}
 		}
 		return nil
 	}
-	var out []string
+	var out []RemoteFileStat
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == root {
@@ -1170,8 +1282,8 @@ func discoverAgentFiles(agent, root string) []string {
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
-		if MatchesAgentFile(agent, d.Name()) {
-			out = append(out, path)
+		if matchesAgentPath(agent, path, sr.Spec) {
+			out = append(out, RemoteFileStat{Path: path, Spec: sr.Spec})
 		}
 		return nil
 	})

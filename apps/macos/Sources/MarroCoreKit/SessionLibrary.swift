@@ -3,6 +3,8 @@ import Foundation
 public struct SessionListing: Equatable, Decodable, Identifiable, Sendable {
     public let ID, Host, Agent, Title, Project, Branch, Model, Outcome, Parent: String
     public var Role, Trigger: String?
+    public var Speed: String?
+    public var Persistent: Bool?
     public var Cwd, RepoRoot: String?
     public var OriginHints, MatchedPrefixes, MatchedMessages: [String]?
     public let Subagent: Bool
@@ -28,6 +30,8 @@ public struct SessionUsage: Codable, Identifiable, Sendable {
     public let TS: Int64
     public let Input, Output, CacheRead, CacheWrite, Reasoning, Total: Int64?
     public let UncachedInput, PlainOutput: Int64?
+    public var Speed: String?
+    public var EstimatedMultiplier: Double?
     public var id: String { self.ID }
 }
 

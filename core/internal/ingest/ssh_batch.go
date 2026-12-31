@@ -28,7 +28,9 @@ func (p *SSHPuller) fetchNewFiles(ctx context.Context, alias string, files []Rem
 	if len(args) < 2 {
 		return nil
 	}
-	raw, err := p.runner.Run(ctx, alias, "tar -cf - -- "+strings.Join(args, " "))
+	// macOS tar otherwise interleaves AppleDouble metadata with the requested
+	// files, invalidating the batch and forcing one SSH request per log.
+	raw, err := p.runner.Run(ctx, alias, "COPYFILE_DISABLE=1 tar -cf - -- "+strings.Join(args, " "))
 	if err != nil {
 		return nil
 	}

@@ -440,13 +440,6 @@ struct AccountsPage: View {
                             .frame(minWidth: 45, alignment: .trailing)
                     }
                 }
-                if p == .claude, reading?.error != nil {
-                    DisclosureGroup(L("接入 Claude Code 状态栏")) {
-                        Text(L("登录 Claude Code 后，在 settings.json 的 statusLine.command 原命令前加上下列管道。继续使用 Claude 时即可读取额度，只缓存比例和重置时间。"))
-                        Text("'/Applications/Marro.app/Contents/MacOS/marro-core' claude-status | ")
-                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
             }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
         }
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(focus == p ? Color.accentColor : .clear))

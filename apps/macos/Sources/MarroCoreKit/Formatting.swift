@@ -58,7 +58,7 @@ public enum MarroFormat {
         case "dsh": return "DeepSeek"
         case "pi": return "Pi"
         case "workbuddy": return "WorkBuddy"
-        default: return id
+        default: return id.hasPrefix("custom-") ? String(id.dropFirst(7)) : id
         }
     }
 

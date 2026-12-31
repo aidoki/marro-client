@@ -27,7 +27,9 @@ func (Codex) Root() string {
 func (c Codex) Home() string { return filepath.Dir(c.Root()) }
 
 var (
-	codexFilename   = regexp.MustCompile(`^rollout-([0-9T\-]+)-([0-9a-f\-]+)\.jsonl$`)
+	// Match the standard 19-character timestamp first so an all-numeric
+	// UUID prefix stays part of the thread ID.
+	codexFilename   = regexp.MustCompile(`^rollout-([0-9T\-]{19}|[0-9T\-]+)-([0-9a-fA-F\-]+)\.jsonl$`)
 	codexInjection  = regexp.MustCompile(`^<(environment_context|user_instructions|permissions|tool_instructions|developer_instructions)\b`)
 	agentsMdPattern = regexp.MustCompile(`(?i)^#\s+AGENTS\.md instructions for(\s|$)`)
 )

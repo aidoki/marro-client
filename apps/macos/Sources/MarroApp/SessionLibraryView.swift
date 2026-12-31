@@ -411,7 +411,10 @@ struct SessionListRow: View {
         let s = session
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(s.Title.isEmpty ? s.ID : s.Title).font(.headline).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(s.Title.isEmpty ? s.ID : s.Title).font(.headline).lineLimit(1)
+                    SessionModeLabels(speed: s.Speed, persistent: s.Persistent)
+                }
                 Text([s.triggerSource.title, s.sessionRole.title, s.Host, MarroFormat.agentDisplayName(s.Agent), s.Model, s.Branch].filter { !$0.isEmpty }.joined(separator: " · "))
                     .lineLimit(1)
                 if !s.Project.isEmpty { Text(s.Project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary) }

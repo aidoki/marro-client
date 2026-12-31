@@ -8,6 +8,8 @@ import (
 // SessionListing deliberately excludes record bodies. A project is scoped to
 // the recording host and working directory, even for identical paths on SSH.
 type SessionListing struct {
+	Speed                                                           string   `json:",omitempty"`
+	Persistent                                                      bool     `json:",omitempty"`
 	HiddenByUsage                                                   bool     `json:",omitempty"`
 	HiddenByPath                                                    bool     `json:",omitempty"`
 	Cwd                                                             string   `json:",omitempty"`
@@ -34,8 +36,17 @@ type UsageDay struct {
 
 const listingFields = `s.session_id, s.host_id, s.agent, s.title, COALESCE(NULLIF(s.cwd,''),s.repo_root,''),
  COALESCE(s.git_branch,''),COALESCE(s.model,''),s.last_outcome,COALESCE(s.parent_session_id,''),s.is_subagent,s.started_at,s.updated_at,
- COALESCE(NULLIF(s.session_role,''),'unknown'),s.trigger_source`
-const visibleListingSQL = `WHERE NOT (s.agent='codex' AND (instr(COALESCE(s.source_path,''),'/archived_sessions/')>0 OR COALESCE(s.source_path,'') LIKE '%.jsonl.zst'))`
+ COALESCE(NULLIF(s.session_role,''),'unknown'),s.trigger_source,s.speed,s.persistent`
+
+func (r *SessionListing) scanFields(rest ...any) []any {
+	return append([]any{&r.ID, &r.Host, &r.Agent, &r.Title, &r.Project, &r.Branch, &r.Model, &r.Outcome, &r.Parent,
+		&r.Subagent, &r.Started, &r.Updated, &r.Role, &r.Trigger, &r.Speed, &r.Persistent}, rest...)
+}
+
+const visibleListingSQL = `WHERE NOT (s.agent='codex' AND (
+ instr(COALESCE(s.source_path,''),'/archived_sessions/')>0 OR
+ instr(COALESCE(s.source_path,''),'/background-run-usage/codex/')>0 OR
+ COALESCE(s.source_path,'') LIKE '%.jsonl.zst'))`
 
 // LatestLocalSessionProvider never skips an unknown provider in favor of an older session.
 func (s *Store) LatestLocalSessionProvider(ctx context.Context) (agent, provider string, err error) {
@@ -87,7 +98,7 @@ func libraryRows(ctx context.Context, db libraryQuery, filter SessionFilter, gro
 SELECT `+listingFields+`,`+flag+`,`+lowUsage+`,
  u.day,u.events,u.tokens,u.cache`+paths+`
 FROM sessions s LEFT JOIN (
- SELECT session_id, date_local day, SUM(`+eventCountSQL+`) events, SUM(`+EventTokensSQL+`) tokens, SUM(cache_read_tokens) cache`+total+`
+ SELECT session_id, date_local day, SUM(`+EventCountSQL+`) events, SUM(`+EventTokensSQL+`) tokens, SUM(cache_read_tokens) cache`+total+`
  FROM usage_events GROUP BY session_id, date_local
 ) u ON s.session_id=u.session_id
 `+visibleListingSQL+`
@@ -102,7 +113,7 @@ ORDER BY s.updated_at DESC, s.session_id,u.day`, args...)
 		var date *string
 		var count *int64
 		var day UsageDay
-		dest := []any{&r.ID, &r.Host, &r.Agent, &r.Title, &r.Project, &r.Branch, &r.Model, &r.Outcome, &r.Parent, &r.Subagent, &r.Started, &r.Updated, &r.Role, &r.Trigger, &r.HiddenByPath, &r.HiddenByUsage, &date, &count, &day.Tokens, &day.Cache}
+		dest := r.scanFields(&r.HiddenByPath, &r.HiddenByUsage, &date, &count, &day.Tokens, &day.Cache)
 		if groups {
 			dest = append(dest, &r.Cwd, &r.RepoRoot)
 		}
@@ -133,6 +144,8 @@ ORDER BY s.updated_at DESC, s.session_id,u.day`, args...)
 
 type SessionUsage struct {
 	ID, RecordID, Model, Provider, Date                    string
+	Speed                                                  string   `json:",omitempty"`
+	EstimatedMultiplier                                    *float64 `json:",omitempty"`
 	TS                                                     int64
 	Input, Output, CacheRead, CacheWrite, Reasoning, Total *int64
 	UncachedInput, PlainOutput                             *int64
@@ -140,7 +153,8 @@ type SessionUsage struct {
 
 func (s *Store) SessionUsage(ctx context.Context, id string) ([]SessionUsage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT usage_event_id, COALESCE(record_id,''), COALESCE(model,''), COALESCE(provider,''),date_local,ts,
+SELECT usage_event_id, COALESCE(record_id,''), COALESCE(model,''), COALESCE(provider,''),date_local,ts,speed,
+ CASE WHEN cost_multiplier>1 AND (`+RecordedUSDSQL+`) IS NULL THEN cost_multiplier END,
  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, `+EventTokensSQL+`,`+uncachedInputSQL+`,`+plainOutputSQL+`
 FROM usage_events WHERE session_id=? ORDER BY ts,usage_event_id`, id)
 	if err != nil {
@@ -150,7 +164,8 @@ FROM usage_events WHERE session_id=? ORDER BY ts,usage_event_id`, id)
 	out := []SessionUsage{}
 	for rows.Next() {
 		var r SessionUsage
-		if err := rows.Scan(&r.ID, &r.RecordID, &r.Model, &r.Provider, &r.Date, &r.TS, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite, &r.Reasoning, &r.Total, &r.UncachedInput, &r.PlainOutput); err != nil {
+		if err := rows.Scan(&r.ID, &r.RecordID, &r.Model, &r.Provider, &r.Date, &r.TS, &r.Speed, &r.EstimatedMultiplier,
+			&r.Input, &r.Output, &r.CacheRead, &r.CacheWrite, &r.Reasoning, &r.Total, &r.UncachedInput, &r.PlainOutput); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

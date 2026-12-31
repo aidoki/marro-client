@@ -26,7 +26,7 @@ func usageSuffix(session, id string) string {
 	return suffix
 }
 
-const usageValues = `host_id,agent,provider,model,ts,date_local,total_tokens,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,input_includes_cache,output_includes_reasoning,recorded_cost,recorded_currency`
+const usageValues = `host_id,agent,provider,model,ts,date_local,total_tokens,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,input_includes_cache,output_includes_reasoning,recorded_cost,recorded_currency,speed,cost_multiplier`
 
 const usageLayout = `
 CREATE TABLE usage_facts(
@@ -34,11 +34,14 @@ CREATE TABLE usage_facts(
  host_id TEXT NOT NULL, agent TEXT NOT NULL,provider TEXT,model TEXT,ts INTEGER NOT NULL,date_local TEXT NOT NULL,
  total_tokens INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_write_tokens INTEGER,
  reasoning_tokens INTEGER,input_includes_cache INTEGER,output_includes_reasoning INTEGER,recorded_cost REAL,recorded_currency TEXT,
- UNIQUE(sid,suffix));
+ speed TEXT NOT NULL DEFAULT '',cost_multiplier REAL NOT NULL DEFAULT 1,
+ UNIQUE(sid,suffix));` + usageView
+
+const usageView = `
 CREATE VIEW usage_events AS SELECT u.uid AS rowid,
  CASE WHEN substr(u.suffix,1,1)='=' THEN substr(u.suffix,2) ELSE d.session_id||':'||u.suffix END AS usage_event_id,
  u.record_id,d.session_id,u.host_id,u.agent,u.provider,u.model,u.ts,u.date_local,u.total_tokens,u.input_tokens,u.output_tokens,
- u.cache_read_tokens,u.cache_write_tokens,u.reasoning_tokens,u.input_includes_cache,u.output_includes_reasoning,u.recorded_cost,u.recorded_currency
+ u.cache_read_tokens,u.cache_write_tokens,u.reasoning_tokens,u.input_includes_cache,u.output_includes_reasoning,u.recorded_cost,u.recorded_currency,u.speed,u.cost_multiplier
  FROM usage_facts u JOIN record_sessions d ON d.id=u.sid;
 `
 const usageIndexes = `
@@ -76,7 +79,7 @@ func (s *Store) compactUsage(ctx context.Context) error {
 	}
 	var mismatch bool
 	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM old_usage)!=(SELECT count(*) FROM usage_facts)
- OR EXISTS(SELECT 1 FROM old_usage o JOIN usage_events v ON v.rowid=o.rowid WHERE o.usage_event_id IS NOT v.usage_event_id OR o.session_id IS NOT v.session_id OR o.total_tokens IS NOT v.total_tokens OR o.recorded_cost IS NOT v.recorded_cost)`).Scan(&mismatch)
+ OR EXISTS(SELECT 1 FROM old_usage o JOIN usage_events v ON v.rowid=o.rowid WHERE o.usage_event_id IS NOT v.usage_event_id OR o.session_id IS NOT v.session_id OR o.total_tokens IS NOT v.total_tokens OR o.recorded_cost IS NOT v.recorded_cost OR o.speed IS NOT v.speed OR o.cost_multiplier IS NOT v.cost_multiplier)`).Scan(&mismatch)
 	if err != nil {
 		return err
 	}

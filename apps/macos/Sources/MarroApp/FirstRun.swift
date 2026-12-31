@@ -68,12 +68,15 @@ final class SetupController {
             let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = firstRun ? L("欢迎使用 Marro") : L("设置 Marro")
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SetupView(firstRun: firstRun, shortcutAvailable: shortcutAvailable) { [weak w] prefs in
+            let noticeKey = "setup.folderNoticeShown"
+            let showNotice = firstRun && !UserDefaults.standard.bool(forKey: noticeKey)
+            w.contentView = NSHostingView(rootView: SetupView(firstRun: firstRun, showFolderNotice: showNotice, shortcutAvailable: shortcutAvailable) { [weak w] prefs in
                 w?.close()
                 saved(prefs)
             })
             w.center()
             window = w
+            if showNotice { UserDefaults.standard.set(true, forKey: noticeKey) }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -86,6 +89,7 @@ struct SetupView: View {
     @State private var tools: [String]?
     @State private var issue = ""
     let firstRun: Bool
+    var showFolderNotice = false
     var shortcutAvailable = true
     var saved: (WorkPreferences) -> Void
     private let weekdays = [L("一"),L("二"),L("三"),L("四"),L("五"),L("六"),L("日")]
@@ -107,6 +111,11 @@ struct SetupView: View {
                           L("无需模型也能查看会话和用量。以后可以在设置中更改。")][step])
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if step == 0 && showFolderNotice {
+                        Text(L("为查找会话，macOS 可能会询问是否允许 Marro 访问相关文件夹。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.top, 20)
             Form {

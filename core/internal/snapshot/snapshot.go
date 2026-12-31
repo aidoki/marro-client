@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -136,17 +137,44 @@ type AgentSummary struct {
 
 // ModelRankItem aggregates tokens & cost for one model.
 type ModelRankItem struct {
-	Model    string   `json:"model"`
-	Tokens   int64    `json:"tokens"`
-	CostUSD  *float64 `json:"cost_usd"`
-	Sessions int64    `json:"sessions"`
+	Model    string           `json:"model"`
+	Tokens   int64            `json:"tokens"`
+	CostUSD  *float64         `json:"cost_usd"`
+	Sessions int64            `json:"sessions"`
+	Modes    []ModelModeUsage `json:"modes,omitempty"`
 }
 
-// ProjectRankItem aggregates sessions & tokens for one repo/project.
+// ModelModeUsage partitions the model total. A session can span several
+// speeds, so session counts belong only to the parent model.
+type ModelModeUsage struct {
+	Speed   string   `json:"speed"`
+	Tokens  *int64   `json:"tokens"`
+	CostUSD *float64 `json:"cost_usd"`
+}
+
+func (m *ModelRankItem) addMode(speed string, tokens *int64, cost *float64) {
+	if tokens == nil && cost == nil {
+		return
+	}
+	// Standard and unrecorded speed share the same representation in the index.
+	if speed == "" || speed == "standard" {
+		speed = "base"
+	}
+	i := slices.IndexFunc(m.Modes, func(mode ModelModeUsage) bool { return mode.Speed == speed })
+	if i < 0 {
+		i = len(m.Modes)
+		m.Modes = append(m.Modes, ModelModeUsage{Speed: speed})
+	}
+	addTok(&m.Modes[i].Tokens, tokens)
+	addCost(&m.Modes[i].CostUSD, cost)
+}
+
+// ProjectRankItem counts each active session once and sums its in-range usage.
 type ProjectRankItem struct {
-	Project  string `json:"project"`
-	Sessions int64  `json:"sessions"`
-	Tokens   int64  `json:"tokens"`
+	Project  string   `json:"project"`
+	Sessions int64    `json:"sessions"`
+	Tokens   int64    `json:"tokens"`
+	CostUSD  *float64 `json:"cost_usd"`
 }
 
 // UsageReport powers the native SwiftUI Usage Dashboard workspace tab (GET /v1/usage).
@@ -352,7 +380,7 @@ func (b *Builder) Build(ctx context.Context) (*MenuBarSnapshot, error) {
 	for _, r := range rows {
 		rowTok := sumRowTokens(r)
 		inTok, outTok, crTok, cwTok := valOr0(r.InputTokens), valOr0(r.OutputTokens), valOr0(r.CacheReadTokens), valOr0(r.CacheWriteTokens)
-		rowCost, rowSavings := prices.estimateRowCost(r.Agent, r.Model, r.EstimatedCostUSD, inTok, outTok, crTok, cwTok)
+		rowCost, rowSavings := prices.estimateRowCost(r.Agent, r.Model, r.CostMultiplier, r.EstimatedCostUSD, inTok, outTok, crTok, cwTok)
 		nonCachedIn := inTok
 		if r.Agent == "codex" {
 			nonCachedIn = inTok - crTok - cwTok
@@ -583,7 +611,7 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 		}
 		rowTok := sumRowTokens(r)
 		inTok, outTok, crTok, cwTok := valOr0(r.InputTokens), valOr0(r.OutputTokens), valOr0(r.CacheReadTokens), valOr0(r.CacheWriteTokens)
-		rowCost, rowSavings := prices.estimateRowCost(r.Agent, r.Model, r.EstimatedCostUSD, inTok, outTok, crTok, cwTok)
+		rowCost, rowSavings := prices.estimateRowCost(r.Agent, r.Model, r.CostMultiplier, r.EstimatedCostUSD, inTok, outTok, crTok, cwTok)
 		nonCachedIn := inTok
 		if r.Agent == "codex" {
 			nonCachedIn = inTok - crTok - cwTok
@@ -622,6 +650,7 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 		mi.Tokens += tokVal
 		addCost(&mi.CostUSD, rowCost)
 		mi.Sessions += r.SessionCount
+		mi.addMode(r.Speed, rowTok, rowCost)
 
 		ag, ok := agentMap[r.Agent]
 		if !ok {
@@ -634,6 +663,11 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 	}
 
 	for _, mi := range modelMap {
+		if len(mi.Modes) < 2 {
+			mi.Modes = nil
+		} else {
+			sort.Slice(mi.Modes, func(i, j int) bool { return mi.Modes[i].Speed < mi.Modes[j].Speed })
+		}
 		rep.Models = append(rep.Models, *mi)
 	}
 	sort.Slice(rep.Models, func(i, j int) bool { return rep.Models[i].Tokens > rep.Models[j].Tokens })
@@ -647,7 +681,7 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 	}
 	sort.Slice(rep.Agents, func(i, j int) bool { return valOr0(rep.Agents[i].PeriodTokens) > valOr0(rep.Agents[j].PeriodTokens) })
 
-	// Top projects in window from sessions table.
+	// Keep active sessions even when the client has not recorded usage.
 	startMs := int64(0)
 	if startDate != "1970-01-01" {
 		if t, err := time.ParseInLocation(time.DateOnly, startDate, b.loc); err == nil {
@@ -655,7 +689,9 @@ func (b *Builder) buildUsageReport(ctx context.Context, days int, hostFilter, ag
 		}
 	}
 	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, b.loc)
-	rep.Projects, rep.TotalProjects = b.queryTopProjects(ctx, startMs, tomorrow.UnixMilli(), hostFilter, agentFilter)
+	if err := b.addTopProjects(ctx, rep, *prices, startMs, tomorrow.UnixMilli()); err != nil {
+		return nil, err
+	}
 	return rep, nil
 }
 
@@ -735,42 +771,77 @@ FROM sessions GROUP BY agent`, periodStartMs, periodStartMs, weekStartMs, weekSt
 	return s
 }
 
-func (b *Builder) queryTopProjects(ctx context.Context, startMs, endMs int64, hostFilter, agentFilter string) ([]ProjectRankItem, int64) {
-	where := "updated_at >= ? AND updated_at < ?"
-	args := []any{startMs, endMs}
-	if hostFilter != "" {
-		where += " AND host_id = ?"
-		args = append(args, hostFilter)
-	}
-	if agentFilter != "" {
-		where += " AND agent = ?"
-		args = append(args, agentFilter)
-	}
-	var totalProj int64
-	_ = b.store.DB().QueryRowContext(ctx, `SELECT COUNT(DISTINCT NULLIF(COALESCE(repo_root, cwd, ''), '')) FROM sessions WHERE `+where, args...).Scan(&totalProj)
-
+func (b *Builder) addTopProjects(ctx context.Context, rep *UsageReport, prices priceTable, startMs, endMs int64) error {
+	// Group the selected facts before pricing. A session can contribute several
+	// models and rates, but only its first group contributes to the session count.
 	rows, err := b.store.DB().QueryContext(ctx, `
-SELECT COALESCE(NULLIF(repo_root, ''), NULLIF(cwd, ''), '(unknown)') AS proj,
-       COUNT(*) AS sess_cnt,
-       SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) +
-           CASE WHEN agent = 'codex' THEN 0 ELSE COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0) END) AS toks
-FROM sessions
-WHERE `+where+`
-GROUP BY proj
-ORDER BY toks DESC, sess_cnt DESC
-LIMIT 12`, args...)
+WITH scoped AS (
+    SELECT session_id, COALESCE(model,'') AS model, cost_multiplier,
+           `+index.EventTokensSQL+` AS tok, `+index.RecordedUSDSQL+` AS usd,
+           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    FROM usage_events
+    WHERE date_local BETWEEN ? AND ? AND (? = '' OR host_id = ?) AND (? = '' OR agent = ?)
+), rates AS (
+    SELECT session_id, model, cost_multiplier, ROW_NUMBER() OVER (PARTITION BY session_id) AS n,
+           SUM(tok) AS tokens, SUM(usd) AS charge, SUM(input_tokens) AS i, SUM(output_tokens) AS o,
+           SUM(cache_read_tokens) AS r, SUM(cache_write_tokens) AS w
+    FROM scoped GROUP BY session_id, model, cost_multiplier, usd IS NULL
+)
+SELECT COALESCE(NULLIF(s.repo_root,''),NULLIF(s.cwd,''),'(unknown)') AS project,
+       s.agent, COALESCE(g.model,''), COALESCE(g.cost_multiplier,1),
+       SUM(COALESCE(g.n,1)=1), COALESCE(SUM(g.tokens),0), SUM(g.charge),
+       COALESCE(SUM(g.i),0), COALESCE(SUM(g.o),0), COALESCE(SUM(g.r),0), COALESCE(SUM(g.w),0)
+FROM sessions s LEFT JOIN rates g USING(session_id)
+WHERE (g.session_id IS NOT NULL OR (s.updated_at >= ? AND s.updated_at < ?))
+  AND (? = '' OR s.host_id = ?) AND (? = '' OR s.agent = ?)
+GROUP BY project, s.agent, g.model, g.cost_multiplier, g.charge IS NULL`,
+		rep.StartDate, rep.EndDate, rep.HostFilter, rep.HostFilter, rep.AgentFilter, rep.AgentFilter,
+		startMs, endMs, rep.HostFilter, rep.HostFilter, rep.AgentFilter, rep.AgentFilter)
 	if err != nil {
-		return nil, totalProj
+		return err
 	}
 	defer rows.Close()
-	var out []ProjectRankItem
+	projects := map[string]*ProjectRankItem{}
 	for rows.Next() {
-		var item ProjectRankItem
-		if rows.Scan(&item.Project, &item.Sessions, &item.Tokens) == nil {
-			out = append(out, item)
+		var project, agent, model string
+		var multiplier float64
+		var recorded *float64
+		var sessions, tokens, input, output, read, write int64
+		if err := rows.Scan(&project, &agent, &model, &multiplier, &sessions, &tokens, &recorded,
+			&input, &output, &read, &write); err != nil {
+			return err
 		}
+		item := projects[project]
+		if item == nil {
+			item = &ProjectRankItem{Project: project}
+			projects[project] = item
+		}
+		item.Sessions += sessions
+		item.Tokens += tokens
+		cost, _ := prices.estimateRowCost(agent, model, multiplier, recorded, input, output, read, write)
+		addCost(&item.CostUSD, cost)
 	}
-	return out, totalProj
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if p.Project != "(unknown)" {
+			rep.TotalProjects++
+		}
+		rep.Projects = append(rep.Projects, *p)
+	}
+	sort.Slice(rep.Projects, func(i, j int) bool {
+		a, b := rep.Projects[i], rep.Projects[j]
+		if a.Tokens != b.Tokens {
+			return a.Tokens > b.Tokens
+		}
+		if a.Sessions != b.Sessions {
+			return a.Sessions > b.Sessions
+		}
+		return a.Project < b.Project
+	})
+	rep.Projects = rep.Projects[:min(12, len(rep.Projects))]
+	return nil
 }
 
 // WriteAtomic writes the precomputed snapshot via temp-file + rename so readers never see partial JSON.

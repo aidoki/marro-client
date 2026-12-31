@@ -30,6 +30,10 @@ func testAppendDaily(t *testing.T, open func(string) (*Store, error)) {
 		{UsageEventID: "four", SessionID: "b", ReasoningTokens: &n, OutputTokens: &n, CacheWriteTokens: &cache, RecordedCost: &cost, RecordedCurrency: "USD"},
 		{UsageEventID: "five", SessionID: "a", Model: "other", InputTokens: &n},
 		{UsageEventID: "six", SessionID: "a", Model: "other", CacheReadTokens: &cache},
+		{UsageEventID: "seven", SessionID: "a", Model: "other", Speed: "fast", InputTokens: &n},
+		{UsageEventID: "eight", SessionID: "b", Model: "other", Speed: "fast", InputTokens: &n},
+		{UsageEventID: "nine", SessionID: "b", Model: "other", InputTokens: &n},
+		{UsageEventID: "eight", SessionID: "b", Model: "other", Speed: "ultrafast", InputTokens: &n},
 		{UsageEventID: "two", SessionID: "a", DateLocal: "2026-12-23", InputTokens: &n},
 	}
 	read := func() []DailyUsageRow {

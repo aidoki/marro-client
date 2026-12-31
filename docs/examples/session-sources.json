@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "id": "meteor.events",
+      "client": "Meteor",
+      "format": "jsonl.v1",
+      "namespace": "meteor",
+      "roots": ["~/.meteor/history"],
+      "match": "*.events.ndjson",
+      "usage": "event",
+      "fields": {
+        "session_id": "chat.id",
+        "event_id": "key",
+        "timestamp": "ts",
+        "role": "message.who",
+        "text": "message.body",
+        "model": "model",
+        "total": "metrics.all"
+      }
+    }
+  ]
+}

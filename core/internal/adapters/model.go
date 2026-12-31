@@ -23,7 +23,7 @@ var ErrInvalidID = errors.New("invalid session id")
 var ErrRemote = errors.New("remote sessions are not supported")
 
 // Agents with session adapters, plus Marro-owned sessions.
-var idAgents = `(claude|codex|opencode|pi|workbuddy|dsh|agy|marro)`
+var idAgents = `(claude|codex|opencode|pi|workbuddy|dsh|agy|marro|custom-[a-z0-9][a-z0-9._-]{0,63})`
 
 var (
 	idPattern     = regexp.MustCompile(`^` + idAgents + `:[A-Za-z0-9_\-:.]+$`)

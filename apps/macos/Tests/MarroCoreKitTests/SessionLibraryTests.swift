@@ -2,6 +2,22 @@ import Foundation
 import Testing
 @testable import MarroCoreKit
 
+@Test func sessionModeLabelsAndUsageRatesAreOptional() throws {
+    let decoder = JSONDecoder()
+    let session = #"{"ID":"s","Host":"local","Agent":"codex","Title":"","Project":"","Branch":"","Model":"","Outcome":"","Parent":"","Subagent":false,"Started":0,"Updated":0,"Days":[],"Speed":"fast","Persistent":true}"#
+    let row = try decoder.decode(SessionListing.self, from: Data(session.utf8))
+    #expect(row.Speed == "fast")
+    #expect(row.Persistent == true)
+    let usage = #"{"ID":"u","Model":"gpt-5.5","Provider":"","Date":"","TS":0,"Speed":"fast","EstimatedMultiplier":2.5}"#
+    let event = try decoder.decode(SessionUsage.self, from: Data(usage.utf8))
+    #expect(event.Speed == "fast")
+    #expect(event.EstimatedMultiplier == 2.5)
+    let old = #"{"ID":"u","Model":"","Provider":"","Date":"","TS":0}"#
+    let legacy = try decoder.decode(SessionUsage.self, from: Data(old.utf8))
+    #expect(legacy.Speed == nil)
+    #expect(legacy.EstimatedMultiplier == nil)
+}
+
 @Test func contextPrefixesCountUTF8BytesAndExcludeBoundaries() {
     func item(_ seq: Int, _ kind: String, _ role: String, _ content: String) -> SessionRecord {
         SessionRecord(RecordID: String(seq), EvidenceID: "", SessionID: "s", HostID: "local",

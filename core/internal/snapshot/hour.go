@@ -12,14 +12,13 @@ import (
 func (b *Builder) hourUsage(ctx context.Context, now time.Time, prices priceTable) (int64, *float64, error) {
 	rows, err := b.store.DB().QueryContext(ctx, `
 WITH recent AS (
-    SELECT *, CASE WHEN recorded_currency IS NULL OR recorded_currency IN ('','USD')
-        THEN recorded_cost END AS usd
+    SELECT *, `+index.RecordedUSDSQL+` AS usd
     FROM usage_events WHERE ts > ? AND ts <= ?
 )
-SELECT agent, COALESCE(model,''), COALESCE(SUM(`+index.EventTokensSQL+`),0), SUM(usd),
+SELECT agent, COALESCE(model,''), cost_multiplier, COALESCE(SUM(`+index.EventTokensSQL+`),0), SUM(usd),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
-FROM recent GROUP BY agent, model, usd IS NULL`, now.Add(-time.Hour).UnixMilli(), now.UnixMilli())
+FROM recent GROUP BY agent, model, cost_multiplier, usd IS NULL`, now.Add(-time.Hour).UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return 0, nil, err
 	}
@@ -28,13 +27,14 @@ FROM recent GROUP BY agent, model, usd IS NULL`, now.Add(-time.Hour).UnixMilli()
 	var cost *float64
 	for rows.Next() {
 		var agent, model string
+		var multiplier float64
 		var count, input, output, read, write int64
 		var recorded *float64
-		if err := rows.Scan(&agent, &model, &count, &recorded, &input, &output, &read, &write); err != nil {
+		if err := rows.Scan(&agent, &model, &multiplier, &count, &recorded, &input, &output, &read, &write); err != nil {
 			return 0, nil, err
 		}
 		tokens += count
-		estimated, _ := prices.estimateRowCost(agent, model, recorded, input, output, read, write)
+		estimated, _ := prices.estimateRowCost(agent, model, multiplier, recorded, input, output, read, write)
 		addCost(&cost, estimated)
 	}
 	return tokens, cost, rows.Err()
@@ -63,10 +63,9 @@ func emptyHours() []HourlyPoint {
 func (b *Builder) todayHourly(ctx context.Context, start time.Time, prices priceTable, hostFilter, agentFilter string, byAgent map[string][]HourlyPoint) ([]HourlyPoint, error) {
 	rows, err := b.store.DB().QueryContext(ctx, `
 WITH today AS (
-    SELECT ts, agent, COALESCE(model,'') AS model,
-           CASE WHEN recorded_currency IS NULL OR recorded_currency IN ('','USD')
-                THEN recorded_cost END AS usd,
-           `+index.EventTokensSQL+` AS tok,
+    SELECT ts, agent, COALESCE(model,'') AS model, cost_multiplier,
+           `+index.RecordedUSDSQL+` AS usd,
+           `+index.EventCountSQL+` AS event_count, `+index.EventTokensSQL+` AS tok,
            COALESCE(input_tokens,0) AS input_tokens,
            COALESCE(output_tokens,0) AS output_tokens,
            COALESCE(cache_read_tokens,0) AS cache_read_tokens,
@@ -74,10 +73,10 @@ WITH today AS (
     FROM usage_events WHERE ts >= ? AND ts < ?
       AND (? = '' OR host_id = ?) AND (? = '' OR agent = ?)
 )
-SELECT ts / 900000 AS qtr, agent, model, COUNT(*), SUM(tok), SUM(usd),
+SELECT ts / 900000 AS qtr, agent, model, cost_multiplier, SUM(event_count), SUM(tok), SUM(usd),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
-FROM today GROUP BY qtr, agent, model, usd IS NULL`,
+FROM today GROUP BY qtr, agent, model, cost_multiplier, usd IS NULL`,
 		start.UnixMilli(), start.AddDate(0, 0, 1).UnixMilli(), hostFilter, hostFilter, agentFilter, agentFilter)
 	if err != nil {
 		return nil, err
@@ -87,14 +86,15 @@ FROM today GROUP BY qtr, agent, model, usd IS NULL`,
 	for rows.Next() {
 		var qtr int64
 		var agent, model string
+		var multiplier float64
 		var events, input, output, read, write int64
 		var count *int64
 		var recorded *float64
-		if err := rows.Scan(&qtr, &agent, &model, &events, &count, &recorded, &input, &output, &read, &write); err != nil {
+		if err := rows.Scan(&qtr, &agent, &model, &multiplier, &events, &count, &recorded, &input, &output, &read, &write); err != nil {
 			return nil, err
 		}
 		h := time.Unix(qtr*900, 0).In(b.loc).Hour()
-		estimated, _ := prices.estimateRowCost(agent, model, recorded, input, output, read, write)
+		estimated, _ := prices.estimateRowCost(agent, model, multiplier, recorded, input, output, read, write)
 		overall[h].add(count, estimated, events)
 		if byAgent != nil && agent != "" {
 			if byAgent[agent] == nil {

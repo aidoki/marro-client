@@ -255,8 +255,11 @@ private struct InsightSessionCard: View {
                     Spacer()
                     Image(systemName:"chevron.forward").foregroundStyle(.tertiary)
                 }
-                Text(MarroFormat.agentDisplayName(row.Agent) + " · " + row.Host)
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(MarroFormat.agentDisplayName(row.Agent) + " · " + row.Host)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    SessionModeLabels(speed: row.Speed, persistent: row.Persistent)
+                }
                 HStack {
                     LabeledContent(L("Token"),value:MarroFormat.tokens(session.tokens))
                     Divider()

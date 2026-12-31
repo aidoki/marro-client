@@ -190,11 +190,24 @@ public struct ModelRankItem: Codable, Identifiable, Equatable, Sendable {
     public let tokens: Int64
     public let costUSD: Double?
     public let sessions: Int64
+    public let modes: [ModelModeUsage]?
 
     enum CodingKeys: String, CodingKey {
         case model, tokens
         case costUSD = "cost_usd"
-        case sessions
+        case sessions, modes
+    }
+}
+
+public struct ModelModeUsage: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { speed }
+    public let speed: String
+    public let tokens: Int64?
+    public let costUSD: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case speed, tokens
+        case costUSD = "cost_usd"
     }
 }
 
@@ -203,6 +216,12 @@ public struct ProjectRankItem: Codable, Identifiable, Equatable, Sendable {
     public let project: String
     public let sessions: Int64
     public let tokens: Int64
+    public let costUSD: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case project, sessions, tokens
+        case costUSD = "cost_usd"
+    }
 }
 
 public struct UsageReport: Codable, Equatable, Sendable {
@@ -487,6 +506,8 @@ public struct SessionHeader: Codable, Equatable, Sendable {
     public let GitBranch: String
     public let Provider: String
     public let Model: String
+    public var Speed: String?
+    public var Persistent: Bool?
     public let StartedAt: Int64
     public let UpdatedAt: Int64
     public let LastOutcome: String

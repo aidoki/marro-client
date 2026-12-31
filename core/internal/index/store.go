@@ -75,6 +75,8 @@ type SessionRow struct {
 	GitBranch        string
 	Provider         string
 	Model            string
+	Speed            string `json:",omitempty"`
+	Persistent       bool   `json:",omitempty"`
 	ParentSessionID  string
 	IsSubagent       bool
 	Role             string
@@ -143,10 +145,13 @@ type UsageEventRow struct {
 	OutputIncludesReasoning *bool
 	RecordedCost            *float64
 	RecordedCurrency        string
+	Speed                   string `json:",omitempty"`
 }
 
 // DailyUsageRow is one aggregated daily usage cache row.
 type DailyUsageRow struct {
+	Speed            string   `json:"speed,omitempty"`
+	CostMultiplier   float64  `json:"cost_multiplier"`
 	Date             string   `json:"date"`
 	HostID           string   `json:"host_id"`
 	Agent            string   `json:"agent"`
@@ -228,9 +233,12 @@ type BriefingRow struct {
 
 // IngestBatch bundles all mutations from one incremental ingest pass into a single ACID transaction.
 type IngestBatch struct {
+	// Only enrich existing usage rows of an unchanged source.
+	ModeBackfill       *SessionRow
 	Peer               *PeerCommit
 	ReplaceUsageFor    string // Complete usage replay for one session, independent of transcript ingestion.
-	ReplaceSessionData bool   // Complete SQLite snapshot, never a JSONL delta.
+	ReplaceSessionData bool   // Complete session snapshot, never a JSONL delta.
+	ReplaceRecordsOnly bool   // The transcript and counters have separate sources.
 	Sessions           []SessionRow
 	Edges              []SessionEdgeRow
 	Records            []RecordRow
@@ -331,6 +339,10 @@ func Open(path string) (*Store, error) {
 	if err := markUsageReplays(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("schedule usage replays: %w", err)
+	}
+	if err := migrateSpeed(db, lean); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade speed pricing: %w", err)
 	}
 	// Older indexes gain total_tokens in markUsageReplays above.
 	if !lean {
@@ -505,6 +517,12 @@ func (s *Store) IngestBatch(ctx context.Context, batch IngestBatch) error {
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now().UnixMilli()
+	if batch.ModeBackfill != nil {
+		if err := s.backfillModesTx(ctx, tx, *batch.ModeBackfill, batch.UsageEvents, now); err != nil {
+			return err
+		}
+		batch.UsageEvents = nil
+	}
 	touchedSessions := map[string]bool{}
 	var edgesChanged bool
 	type dailyKey struct{ date, hostID, agent string }
@@ -541,8 +559,8 @@ func (s *Store) IngestBatch(ctx context.Context, batch IngestBatch) error {
 		stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO sessions(
   session_id, host_id, agent, native_id, title, cwd, repo_root, git_branch,
-  provider, model, parent_session_id, is_subagent, started_at, updated_at, last_outcome, source_path, session_role
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  provider, model, parent_session_id, is_subagent, started_at, updated_at, last_outcome, source_path, session_role, speed, persistent
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
   title = CASE WHEN excluded.title <> '' AND excluded.title <> '(untitled session)' THEN excluded.title ELSE sessions.title END,
   cwd = COALESCE(NULLIF(excluded.cwd, ''), sessions.cwd),
@@ -550,6 +568,8 @@ ON CONFLICT(session_id) DO UPDATE SET
   git_branch = COALESCE(NULLIF(excluded.git_branch, ''), sessions.git_branch),
   provider = COALESCE(NULLIF(excluded.provider, ''), sessions.provider),
   model = COALESCE(NULLIF(excluded.model, ''), sessions.model),
+  speed = COALESCE(NULLIF(excluded.speed, ''), sessions.speed),
+  persistent = CASE WHEN excluded.speed='' THEN sessions.persistent ELSE excluded.persistent END,
   parent_session_id = COALESCE(NULLIF(excluded.parent_session_id, ''), sessions.parent_session_id),
   session_role = CASE
     WHEN excluded.session_role='spawned-subagent' THEN excluded.session_role
@@ -578,7 +598,7 @@ ON CONFLICT(session_id) DO UPDATE SET
 				nullStr(sess.Cwd), nullStr(sess.RepoRoot), nullStr(sess.GitBranch),
 				nullStr(sess.Provider), nullStr(sess.Model), nullStr(sess.ParentSessionID),
 				boolInt(sess.IsSubagent), sess.StartedAt, sess.UpdatedAt,
-				defaultStr(sess.LastOutcome, "unknown"), nullStr(sess.SourcePath), defaultStr(sess.Role, "unknown"),
+				defaultStr(sess.LastOutcome, "unknown"), nullStr(sess.SourcePath), defaultStr(sess.Role, "unknown"), sess.Speed, boolInt(sess.Persistent),
 			); err != nil {
 				return fmt.Errorf("upsert session %s: %w", sess.SessionID, err)
 			}
@@ -626,7 +646,7 @@ ON CONFLICT(evidence_id) DO UPDATE SET
 			return err
 		}
 	}
-	if batch.ReplaceSessionData {
+	if batch.ReplaceSessionData || batch.ReplaceRecordsOnly {
 		for sid := range touchedSessions {
 			if appended[sid] {
 				continue
@@ -844,8 +864,8 @@ WHERE rowid_id = ?
 
 		stmt, err := tx.PrepareContext(ctx, insert+`host_id, agent, provider, model, ts, date_local, total_tokens,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-  input_includes_cache, output_includes_reasoning, recorded_cost, recorded_currency
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  input_includes_cache, output_includes_reasoning, recorded_cost, recorded_currency, speed, cost_multiplier
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `+conflict+` DO UPDATE SET
   record_id = COALESCE(excluded.record_id, record_id),
   provider = COALESCE(excluded.provider, provider),
@@ -860,6 +880,8 @@ WHERE rowid_id = ?
   reasoning_tokens = excluded.reasoning_tokens,
   input_includes_cache = excluded.input_includes_cache,
   output_includes_reasoning = excluded.output_includes_reasoning,
+  speed = excluded.speed,
+  cost_multiplier = excluded.cost_multiplier,
   recorded_cost = excluded.recorded_cost,
   recorded_currency = COALESCE(excluded.recorded_currency, recorded_currency)
 `)
@@ -910,7 +932,7 @@ WHERE rowid_id = ?
 				nullStr(u.Provider), nullStr(u.Model), u.TS, u.DateLocal, u.TotalTokens,
 				u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.ReasoningTokens,
 				nullBoolInt(u.InputIncludesCache), nullBoolInt(u.OutputIncludesReasoning),
-				u.RecordedCost, nullStr(u.RecordedCurrency),
+				u.RecordedCost, nullStr(u.RecordedCurrency), u.Speed, u.costMultiplier(),
 			); err != nil {
 				return fmt.Errorf("upsert usage_event %s: %w", u.UsageEventID, err)
 			}
@@ -923,6 +945,13 @@ WHERE rowid_id = ?
 				}
 				if added {
 					delete(touchedDaily, dailyKey{date: u.DateLocal, hostID: u.HostID, agent: u.Agent})
+				}
+			}
+		}
+		if batch.Peer == nil {
+			for id := range recheck {
+				if err := summarizeUsage(ctx, tx, sessionKeys[id]); err != nil {
+					return err
 				}
 			}
 		}
@@ -1044,11 +1073,11 @@ WHERE window_start <= ? AND window_end >= ? AND generation_status IN ('ready', '
 }
 
 const usageSelect = `SELECT usage_event_id,coalesce(record_id,''),session_id,host_id,agent,coalesce(provider,''),coalesce(model,''),ts,date_local,
-    total_tokens,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,input_includes_cache,output_includes_reasoning,recorded_cost,coalesce(recorded_currency,'')`
+    total_tokens,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,input_includes_cache,output_includes_reasoning,recorded_cost,coalesce(recorded_currency,''),speed`
 
 func (u *UsageEventRow) scanUsage(rows *sql.Rows) error {
 	return rows.Scan(&u.UsageEventID, &u.RecordID, &u.SessionID, &u.HostID, &u.Agent, &u.Provider, &u.Model, &u.TS, &u.DateLocal,
-		&u.TotalTokens, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens, &u.ReasoningTokens, &u.InputIncludesCache, &u.OutputIncludesReasoning, &u.RecordedCost, &u.RecordedCurrency)
+		&u.TotalTokens, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens, &u.ReasoningTokens, &u.InputIncludesCache, &u.OutputIncludesReasoning, &u.RecordedCost, &u.RecordedCurrency, &u.Speed)
 }
 
 // Codex checkpoints can revise earlier events. Only switch a replay to an
@@ -1112,10 +1141,11 @@ UPDATE usage_daily AS d SET
    AND p.agent=d.agent AND COALESCE(p.model,'')=d.model AND p.`+event+`<>?),
  updated_at=?
 FROM (SELECT input_tokens i,output_tokens o,cache_read_tokens r,cache_write_tokens w,reasoning_tokens reason,
- `+EventTokensSQL+` AS tokens,
- CASE WHEN recorded_currency IS NULL OR recorded_currency IN ('','USD') THEN recorded_cost END AS usd
+ `+EventTokensSQL+` AS tokens, cost_multiplier, speed,
+ `+RecordedUSDSQL+` AS usd
  FROM `+table+` WHERE `+sid+`=? AND `+event+`=?) x
-WHERE d.date=? AND d.host_id=? AND d.agent=? AND d.model=?`,
+WHERE d.date=? AND d.host_id=? AND d.agent=? AND d.model=?
+ AND d.cost_multiplier=x.cost_multiplier AND d.has_recorded=(x.usd IS NOT NULL) AND d.speed=x.speed`,
 		session, key, now, session, key, u.DateLocal, u.HostID, u.Agent, u.Model)
 	if err != nil {
 		return false, err
@@ -1128,32 +1158,24 @@ func recomputeDailyUsageTx(ctx context.Context, tx *sql.Tx, date, hostID, agent 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM usage_daily WHERE date = ? AND host_id = ? AND agent = ?`, date, hostID, agent); err != nil {
 		return err
 	}
-	// Respect input_includes_cache (e.g. Codex input_tokens already includes cache_read_tokens)
-	// so total_tokens never double-counts cached input tokens, and return NULL when unknown.
+	// One session can contribute several price groups on the same model/day.
+	// Assign its count to the first event, matching the single-append path.
 	_, err := tx.ExecContext(ctx, `
+WITH events AS (
+ SELECT COALESCE(model,'') AS model_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+        `+EventTokensSQL+` AS tokens, `+RecordedUSDSQL+` AS usd, cost_multiplier, speed,
+        ROW_NUMBER() OVER (PARTITION BY session_id,COALESCE(model,'') ORDER BY rowid) AS session_event
+ FROM usage_events WHERE date_local = ? AND host_id = ? AND agent = ?
+)
 INSERT INTO usage_daily(
   date, host_id, agent, model, input_tokens, output_tokens, cache_read_tokens,
-  cache_write_tokens, reasoning_tokens, total_tokens, recorded_cost_usd, estimated_cost_usd, session_count, updated_at
+  cache_write_tokens, reasoning_tokens, total_tokens, recorded_cost_usd, estimated_cost_usd, session_count, updated_at,
+  cost_multiplier, has_recorded, speed
 )
-SELECT
-  date_local,
-  host_id,
-  agent,
-  COALESCE(model, ''),
-  SUM(input_tokens),
-  SUM(output_tokens),
-  SUM(cache_read_tokens),
-  SUM(cache_write_tokens),
-  SUM(reasoning_tokens),
-  SUM(`+EventTokensSQL+`),
-  SUM(CASE WHEN recorded_currency IS NULL OR recorded_currency = '' OR recorded_currency = 'USD' THEN recorded_cost ELSE NULL END),
-  SUM(CASE WHEN recorded_currency IS NULL OR recorded_currency = '' OR recorded_currency = 'USD' THEN recorded_cost ELSE NULL END),
-  COUNT(DISTINCT session_id),
-  ?
-FROM usage_events
-WHERE date_local = ? AND host_id = ? AND agent = ?
-GROUP BY date_local, host_id, agent, COALESCE(model, '')
-`, now, date, hostID, agent)
+SELECT ?, ?, ?, model_id, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
+       SUM(reasoning_tokens), SUM(tokens), SUM(usd), SUM(usd), SUM(session_event=1), ?, cost_multiplier, usd IS NOT NULL, speed
+FROM events GROUP BY model_id, cost_multiplier, usd IS NOT NULL, speed
+`, date, hostID, agent, date, hostID, agent, now)
 	return err
 }
 
@@ -1277,10 +1299,10 @@ func (s *Store) ListDailyUsage(ctx context.Context, startDate string) ([]DailyUs
 	rows, err := s.db.QueryContext(ctx, `
 SELECT date, host_id, agent, model, input_tokens, output_tokens, cache_read_tokens,
        cache_write_tokens, reasoning_tokens, total_tokens, recorded_cost_usd, estimated_cost_usd,
-       session_count, updated_at
+       session_count, updated_at, cost_multiplier, speed
 FROM usage_daily
 WHERE date >= ?
-ORDER BY date DESC, host_id, agent, model
+ORDER BY date DESC, host_id, agent, model, cost_multiplier, has_recorded, speed
 `, startDate)
 	if err != nil {
 		return nil, err
@@ -1294,7 +1316,7 @@ ORDER BY date DESC, host_id, agent, model
 		if err := rows.Scan(
 			&r.Date, &r.HostID, &r.Agent, &r.Model,
 			&inTok, &outTok, &crTok, &cwTok, &reasTok, &totTok,
-			&recCost, &estCost, &r.SessionCount, &r.UpdatedAt,
+			&recCost, &estCost, &r.SessionCount, &r.UpdatedAt, &r.CostMultiplier, &r.Speed,
 		); err != nil {
 			return nil, err
 		}
@@ -1328,13 +1350,13 @@ func getSession(ctx context.Context, db interface {
 SELECT session_id, host_id, agent, native_id, title, cwd, repo_root, git_branch,
        provider, model, parent_session_id, is_subagent, started_at, updated_at,
        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-       reasoning_tokens, estimated_cost_usd, last_outcome, source_path, session_role
+       reasoning_tokens, estimated_cost_usd, last_outcome, source_path, session_role, speed, persistent
 FROM sessions WHERE session_id = ?
 `, sessionID).Scan(
 		&r.SessionID, &r.HostID, &r.Agent, &r.NativeID, &r.Title,
 		&cwd, &repo, &branch, &prov, &model, &parent, &isSub,
 		&r.StartedAt, &r.UpdatedAt, &inTok, &outTok, &crTok, &cwTok,
-		&reasTok, &cost, &r.LastOutcome, &src, &r.Role,
+		&reasTok, &cost, &r.LastOutcome, &src, &r.Role, &r.Speed, &r.Persistent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

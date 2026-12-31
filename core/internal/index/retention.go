@@ -56,9 +56,8 @@ func CheckRecord(r RecordRow) [16]byte {
 	return [16]byte(h.Sum(nil)[:16])
 }
 
-// Keep one aggregate per billing dimension. The suffix encodes the original
-// number of events so session lists can retain their event counts.
-const eventCountSQL = `CASE WHEN substr(usage_event_id,length(session_id)+2,4)='~d1:' THEN CAST(substr(usage_event_id,length(session_id)+6) AS INTEGER) ELSE 1 END`
+// EventCountSQL preserves the original number of events in a retained group.
+const EventCountSQL = `CASE WHEN substr(usage_event_id,length(session_id)+2,4)='~d1:' THEN CAST(substr(usage_event_id,length(session_id)+6) AS INTEGER) ELSE 1 END`
 
 func (s *Store) summarize(ctx context.Context, tx *sql.Tx, key int64, id string) error {
 	var insight string
@@ -87,23 +86,27 @@ func (s *Store) summarize(ctx context.Context, tx *sql.Tx, key int64, id string)
 	if _, err = tx.ExecContext(ctx, "DELETE FROM record_facts WHERE sid=?", key); err != nil {
 		return err
 	}
+	if err = summarizeUsage(ctx, tx, key); err == nil && insight != "" {
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO session_insights VALUES(?,?)", id, insight)
+	}
+	return err
+}
+
+func summarizeUsage(ctx context.Context, tx *sql.Tx, key int64) error {
 	// Stage the sums before removing the source rows in this same transaction.
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_facts(suffix,sid,`+usageValues+`)
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage_facts(suffix,sid,`+usageValues+`)
  SELECT '~d1:'||count(*)||':'||min(uid),sid,host_id,agent,provider,model,min(ts),date_local,SUM(`+EventTokensSQL+`),
  SUM(input_tokens),SUM(output_tokens),SUM(cache_read_tokens),SUM(cache_write_tokens),SUM(reasoning_tokens),
- input_includes_cache,output_includes_reasoning,SUM(recorded_cost),recorded_currency
- FROM usage_facts WHERE sid=?
+ input_includes_cache,output_includes_reasoning,SUM(recorded_cost),recorded_currency,speed,cost_multiplier
+ FROM usage_facts WHERE sid=? AND suffix NOT GLOB '~d1:*'
  GROUP BY sid,date_local,date(ts/1000,'unixepoch'),
  input_tokens IS NULL,output_tokens IS NULL,
  input_tokens<COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0),
- output_tokens<COALESCE(reasoning_tokens,0),host_id,agent,provider,model,recorded_currency,input_includes_cache,output_includes_reasoning`, key)
+ output_tokens<COALESCE(reasoning_tokens,0),host_id,agent,provider,model,recorded_currency,recorded_cost IS NULL,speed,cost_multiplier,input_includes_cache,output_includes_reasoning`, key)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "DELETE FROM usage_facts WHERE sid=? AND suffix NOT GLOB '~d1:*'", key)
-	if err == nil && insight != "" {
-		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO session_insights VALUES(?,?)", id, insight)
-	}
 	return err
 }
 
@@ -246,10 +249,10 @@ func (b *IngestBatch) prepareRetention(ctx context.Context, tx *sql.Tx) (map[str
 		if err != nil {
 			return nil, err
 		}
-		if !b.ReplaceSessionData && b.ReplaceUsageFor != id {
+		if !b.ReplaceSessionData && !b.ReplaceRecordsOnly && b.ReplaceUsageFor != id {
 			return nil, errors.New("retained session needs complete replay")
 		}
-		if b.Peer == nil && len(b.UsageEvents) == 0 {
+		if b.Peer == nil && !b.ReplaceRecordsOnly && len(b.UsageEvents) == 0 {
 			var hadUsage bool
 			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM usage_events WHERE session_id=?)", id).Scan(&hadUsage); err != nil {
 				return nil, err
@@ -257,6 +260,12 @@ func (b *IngestBatch) prepareRetention(ctx context.Context, tx *sql.Tx) (map[str
 			if hadUsage {
 				return nil, errors.New("empty replay of retained usage")
 			}
+		}
+		// A counters-only replay cannot rebuild the retained transcript.
+		// Keep its checks and summarize the new events for peer export.
+		if b.Peer == nil && !b.ReplaceSessionData && b.ReplaceUsageFor == id && len(b.Records) == 0 {
+			recheck[id] = true
+			continue
 		}
 		if b.Peer != nil && updated == prev && b.Peer.Summaries[id] == nil {
 			recheck[id] = true

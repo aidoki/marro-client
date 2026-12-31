@@ -1,5 +1,26 @@
 package index
 
+const dailySchema = `CREATE TABLE IF NOT EXISTS usage_daily (
+  date                TEXT NOT NULL,
+  host_id             TEXT NOT NULL,
+  agent               TEXT NOT NULL,
+  model               TEXT NOT NULL DEFAULT '',
+  input_tokens        INTEGER,
+  output_tokens       INTEGER,
+  cache_read_tokens   INTEGER,
+  cache_write_tokens  INTEGER,
+  reasoning_tokens    INTEGER,
+  total_tokens        INTEGER,
+  recorded_cost_usd   REAL,
+  estimated_cost_usd  REAL,
+  session_count       INTEGER NOT NULL DEFAULT 0,
+  updated_at          INTEGER NOT NULL,
+  cost_multiplier     REAL NOT NULL DEFAULT 1,
+  has_recorded        INTEGER NOT NULL DEFAULT 0,
+  speed               TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (date, host_id, agent, model, cost_multiplier, has_recorded, speed)
+);`
+
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS hosts (
   host_id       TEXT PRIMARY KEY,
@@ -68,6 +89,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   git_branch          TEXT,
   provider            TEXT,
   model               TEXT,
+  speed               TEXT NOT NULL DEFAULT '',
+  persistent          INTEGER NOT NULL DEFAULT 0,
   parent_session_id   TEXT,
   is_subagent         INTEGER NOT NULL DEFAULT 0,
   session_role        TEXT NOT NULL DEFAULT 'unknown',
@@ -95,23 +118,7 @@ CREATE TABLE IF NOT EXISTS session_edges (
   ts               INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS usage_daily (
-  date                TEXT NOT NULL,
-  host_id             TEXT NOT NULL,
-  agent               TEXT NOT NULL,
-  model               TEXT NOT NULL DEFAULT '',
-  input_tokens        INTEGER,
-  output_tokens       INTEGER,
-  cache_read_tokens   INTEGER,
-  cache_write_tokens  INTEGER,
-  reasoning_tokens    INTEGER,
-  total_tokens        INTEGER,
-  recorded_cost_usd   REAL,
-  estimated_cost_usd  REAL,
-  session_count       INTEGER NOT NULL DEFAULT 0,
-  updated_at          INTEGER NOT NULL,
-  PRIMARY KEY (date, host_id, agent, model)
-);
+` + dailySchema + `
 
 CREATE TABLE IF NOT EXISTS activities (
   activity_id       TEXT PRIMARY KEY,
@@ -288,7 +295,9 @@ const legacyUsage = `CREATE TABLE IF NOT EXISTS usage_events (
   input_includes_cache      INTEGER,
   output_includes_reasoning INTEGER,
   recorded_cost             REAL,
-  recorded_currency         TEXT
+  recorded_currency         TEXT,
+  speed                     TEXT NOT NULL DEFAULT '',
+  cost_multiplier           REAL NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_usage_time ON usage_events(ts);
 CREATE INDEX IF NOT EXISTS idx_usage_events_date ON usage_events(date_local, host_id, agent);

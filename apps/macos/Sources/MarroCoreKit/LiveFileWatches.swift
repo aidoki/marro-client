@@ -17,7 +17,7 @@ final class LiveFileWatches {
     deinit { stop() }
 
     func observe(_ path: String, queue: DispatchQueue, changed: @escaping @Sendable (String) -> Void) {
-        guard path.hasSuffix(".jsonl") || path.hasSuffix(".db") || path.hasSuffix("-wal") else { return }
+        guard [".jsonl", ".ndjson", ".log", ".db", "-wal"].contains(where: path.hasSuffix) else { return }
         if sources[path] != nil {
             touch(path)
             return

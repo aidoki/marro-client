@@ -33,13 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var reviewTask: Task<Void, Never>?
     private var readinessTask: Task<Void, Never>?
+    private var settingsRequestedAtLaunch = CommandLine.arguments.contains("--show-settings")
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installSignalHandlers()
 
-        // 1. Start Go Core daemon with native macOS FSEventStream (-external-watcher).
+        // 1. Prepare saved preferences before starting collection.
         do {
             try WorkPreferences.syncPaths(SessionVisibility.read().paths)
             try BriefingGroups.sync()
@@ -48,8 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        MCPSharing.shared.start(coreManager)
-        coreManager.start()
 
         // 2. Start zero-wait in-memory snapshot cache watcher.
         cache.startWatching()
@@ -58,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // bridge's shorter eight-second debounce and 20-second maximum wait.
         let ipcClient = client
         let bridge = FSEventsBridge(
-            roots: FSEventsBridge.defaultHarnessRoots(),
+            roots: [],
             debounceInterval: 15,
             maxWaitInterval: 30
         ) { paths, needsFullRescan in
@@ -73,24 +72,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        bridge.start()
         self.fsEvents = bridge
 
         // Once Core IPC socket becomes ready, reconcile effective roots (GET /v1/roots) and run catch-up sync.
-        self.readinessTask = Task.detached(priority: .utility) { [weak self] in
+        self.readinessTask = Task { [weak self] in
             var delay: UInt64 = 100_000_000
+            var ready = false
             while !Task.isCancelled {
                 if let roots = try? await ipcClient.fetchEffectiveRoots() {
-                    bridge.updateRoots(roots)
-                    let snap = try? await ipcClient.fetchSnapshot()
                     guard !Task.isCancelled else { return }
-                    await self?.didConnect(snap)
-                    return
+                    bridge.updateRoots(roots, rescanIfUnchanged: !ready)
+                    if !ready {
+                        let snap = try? await ipcClient.fetchSnapshot()
+                        guard !Task.isCancelled else { return }
+                        self?.didConnect(snap)
+                        ready = true
+                    }
+                    // Discover new managed homes even when no window is open.
+                    delay = 90_000_000_000
+                } else {
+                    ready = false
+                    delay = min(2_000_000_000, delay * 2)
+                }
+                // Settings loads storage and source data on first appearance.
+                // Keep startup errors accessible if Core cannot launch.
+                if self?.settingsRequestedAtLaunch == true, ready || self?.coreManager.lastError != nil {
+                    self?.openSettings()
                 }
                 try? await Task.sleep(nanoseconds: delay)
-                delay = min(2_000_000_000, delay * 2)
             }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshSourceRoots), name: .sessionSourcesChanged, object: nil)
 
         // 4. Forward lock/unlock/sleep/wake presence to Go Core.
         let pm = PresenceMonitor(client: client) { [weak self] in
@@ -132,11 +144,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(showSetup), name: Notification.Name("MarroShowSetup"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(configureLive), name: Notification.Name("MarroLiveChanged"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(languageChanged), name: .marroLanguageChanged, object: nil)
-        if CommandLine.arguments.contains("--show-settings") {
-            openSettings()
-        } else if WorkPreferences.read() == nil {
+        if !settingsRequestedAtLaunch && WorkPreferences.read() == nil {
             presentSetup(firstRun: true)
         }
+
+        // Present the normal first-run setup before Core discovers folders.
+        MCPSharing.shared.start(coreManager)
+        coreManager.start()
         reviewTask = Task.detached(priority: .background) {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(180)) } catch { return }
@@ -169,13 +183,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    @objc private func refreshSourceRoots() {
+        Task { [weak self, client] in
+            if let roots = try? await client.fetchEffectiveRoots() {
+                self?.fsEvents?.updateRoots(roots, rescanIfUnchanged: false)
+            }
+        }
+    }
+
     @objc private func languageChanged() {
         restartForLanguage = true
         NSApp.terminate(nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        statusItem.menu?.cancelTracking()
+        statusItem?.menu?.cancelTracking()
         reviewTask?.cancel()
         quotaTask?.cancel()
         readinessTask?.cancel()
@@ -459,7 +481,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openTimeline() { workspace?.open(tab: .timeline) }
     @objc private func openBriefings() { workspace?.open(tab: .briefings) }
-    @objc private func openSettings() { workspace?.open(tab: .settings) }
+    @objc private func openSettings() {
+        settingsRequestedAtLaunch = false
+        workspace?.open(tab: .settings)
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func syncNow() {

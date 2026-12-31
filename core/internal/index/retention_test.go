@@ -31,7 +31,7 @@ func TestRetentionModesAndReplay(t *testing.T) {
 	check := func(events, records int) {
 		t.Helper()
 		var rows, total, count, r int
-		must(db.db.QueryRow("select count(*),sum(total_tokens),sum("+eventCountSQL+"),(select count(*) from records) from usage_events").Scan(&rows, &total, &count, &r))
+		must(db.db.QueryRow("select count(*),sum(total_tokens),sum("+EventCountSQL+"),(select count(*) from records) from usage_events").Scan(&rows, &total, &count, &r))
 		if rows != events || total != 22 || count != 2 || r != records {
 			t.Fatalf("rows=%d total=%d count=%d records=%d", rows, total, count, r)
 		}

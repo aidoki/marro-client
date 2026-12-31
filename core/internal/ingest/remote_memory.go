@@ -26,6 +26,13 @@ func (p *SSHPuller) ingestRemote(ctx context.Context, t RemoteTarget, agent stri
 		return false, 0, 0, fmt.Errorf("short SSH file read")
 	}
 	raw = raw[:n]
+	if requiresSnapshot(agent, f.Path, f.Spec) {
+		meta, err := json.Marshal(remoteCursorMeta{Root: f.root, Reader: f.Spec.Revision(), ContentHash: fullHash, RecheckOnce: isCoarseActiveMtime(f.MtimeNs)})
+		if err != nil {
+			return false, 0, 0, err
+		}
+		return p.collector.ingestSnapshot(ctx, index.SourceCursor{HostID: t.HostID, Agent: agent, SourcePath: f.Path, Inode: f.Inode, FileSize: f.Size, MtimeNs: f.MtimeNs, CursorToken: string(meta)}, raw, f)
+	}
 	lines, consumed, err := adapters.RemoteLines(f.Path, raw[overlap:])
 	if err != nil {
 		return false, 0, 0, err
@@ -35,9 +42,14 @@ func (p *SSHPuller) ingestRemote(ctx context.Context, t RemoteTarget, agent stri
 	}
 	kind := sourceKindFromPath(f.Path)
 	native := adapters.NativeIDFromPath(agent, f.Path)
+	if offset == 0 {
+		if err := adapters.CheckFolderLog(f.Spec, native, lines); err != nil {
+			return false, 0, 0, err
+		}
+	}
 	id := adapters.MakeHostID(agent, t.HostID, native)
 	mt := time.Unix(0, f.MtimeNs)
-	meta := remoteCursorMeta{ContentHash: fullHash, RecheckOnce: kind == "jsonl" && isCoarseActiveMtime(f.MtimeNs)}
+	meta := remoteCursorMeta{Root: f.root, Reader: f.Spec.Revision(), ContentHash: fullHash, RecheckOnce: kind == "jsonl" && isCoarseActiveMtime(f.MtimeNs)}
 	var data []byte
 	if kind == "archive" {
 		consumed = f.Size
@@ -95,7 +107,7 @@ func (p *SSHPuller) ingestRemote(ctx context.Context, t RemoteTarget, agent stri
 	}
 	if recount {
 		if agent == "codex" {
-			cmd := fmt.Sprintf(`LC_ALL=C awk -v last=%d '/token_count|token_usage_record|session_meta|turn_context/ {print} NR==last {exit} END {if(NR<last)exit 1}' %s`, lineCount+int64(len(lines)), shellQuote(f.Path))
+			cmd := fmt.Sprintf(`LC_ALL=C awk -v last=%d '/token_count|token_usage_record|session_meta|turn_context|thread_settings_applied/ {print} NR==last {exit} END {if(NR<last)exit 1}' %s`, lineCount+int64(len(lines)), shellQuote(f.Path))
 			data, err = p.runner.Run(ctx, t.SSHAlias, cmd)
 		} else {
 			data, err = p.fetchRemoteBytes(ctx, t.SSHAlias, f.Path, 0)
@@ -119,6 +131,14 @@ func (p *SSHPuller) ingestRemote(ctx context.Context, t RemoteTarget, agent stri
 		return false, 0, 0, err
 	}
 	p.collector.appendUsage(&batch, id, t.HostID, agent, facts)
+	batch.ReplaceSessionData = offset == 0 && (agent == "agy" || agent == "pi")
+	if offset == 0 && agent == "codex" {
+		previous, _, err := p.collector.previousSource(ctx, t.HostID, agent, native, f.Path)
+		if err != nil {
+			return false, 0, 0, err
+		}
+		batch.ReplaceSessionData = replacesOrca(agent, previous)
+	}
 	checks, err := p.store.Checks(ctx, id)
 	if err != nil {
 		return false, 0, 0, err

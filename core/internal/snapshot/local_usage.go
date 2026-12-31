@@ -37,19 +37,18 @@ func (b *Builder) LocalUsage(ctx context.Context, scope index.SharedScope, from,
 	}
 	rows, err := b.store.DB().QueryContext(ctx, `
 WITH allowed AS (`+allowed+`), scoped AS (
-    SELECT a.project, u.agent, COALESCE(u.model,'') AS model,
-           CASE WHEN (recorded_currency IS NULL OR recorded_currency IN ('','USD')) AND recorded_cost>=0
-                THEN recorded_cost END AS usd,
+    SELECT a.project, u.agent, COALESCE(u.model,'') AS model, cost_multiplier,
+           `+index.RecordedUSDSQL+` AS usd,
            `+index.EventTokensSQL+` AS tok,
            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
     FROM usage_events u JOIN allowed a ON u.session_id=a.session_id AND u.agent=a.agent
     WHERE u.host_id='local'`+date+`
 )
-SELECT project,agent,model,SUM(tok),SUM(usd),
+SELECT project,agent,model,cost_multiplier,SUM(tok),SUM(usd),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
 FROM scoped
-GROUP BY project,agent,model,usd IS NULL,tok IS NULL,
+GROUP BY project,agent,model,cost_multiplier,usd IS NULL,tok IS NULL,
          COALESCE(input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) IS NULL`, args...)
 	if err != nil {
 		return total, nil, err
@@ -58,10 +57,11 @@ GROUP BY project,agent,model,usd IS NULL,tok IS NULL,
 	prices := b.prices.Load()
 	for rows.Next() {
 		var project, agent, model string
+		var multiplier float64
 		var tok *int64
 		var usd *float64
 		var input, output, read, write int64
-		if err := rows.Scan(&project, &agent, &model, &tok, &usd, &input, &output, &read, &write); err != nil {
+		if err := rows.Scan(&project, &agent, &model, &multiplier, &tok, &usd, &input, &output, &read, &write); err != nil {
 			return total, nil, err
 		}
 		key := agent
@@ -74,7 +74,7 @@ GROUP BY project,agent,model,usd IS NULL,tok IS NULL,
 		if parts[key] == nil {
 			parts[key] = &LocalTotals{}
 		}
-		cost, _ := prices.estimateRowCost(agent, model, usd, input, output, read, write)
+		cost, _ := prices.estimateRowCost(agent, model, multiplier, usd, input, output, read, write)
 		total.add(tok, cost, usd == nil && cost != nil)
 		parts[key].add(tok, cost, usd == nil && cost != nil)
 	}

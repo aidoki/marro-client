@@ -56,6 +56,9 @@ func peerCommand(path, fallback string) string {
 // A nil inventory means the index path handled the entire poll.
 func (p *SSHPuller) pullPeer(ctx context.Context, t RemoteTarget, stats *IngestStats, progress func(context.Context)) (map[string][]RemoteFileStat, error) {
 	if len(t.Agents) == 0 {
+		if plan, _ := p.inventoryCommand(t); len(plan) > 0 {
+			return p.scanRoots(ctx, t)
+		}
 		return nil, nil
 	}
 	roots, _ := json.Marshal(t.Agents)
@@ -74,10 +77,10 @@ func (p *SSHPuller) pullPeer(ctx context.Context, t RemoteTarget, stats *IngestS
 				q.Set("retention", "1")
 			}
 		}
-		var agents []string
+		var plan []SourceRoot
 		fallback := ":"
 		if epoch == "" {
-			agents, fallback = inventoryCommand(t)
+			plan, fallback = p.inventoryCommand(t)
 		}
 		if t.DiscoverSources {
 			q.Set("discover", "1")
@@ -93,7 +96,7 @@ func (p *SSHPuller) pullPeer(ctx context.Context, t RemoteTarget, stats *IngestS
 			if raw == nil {
 				return p.scanRoots(ctx, t)
 			}
-			return parseInventory(agents, raw)
+			return parseInventory(plan, raw)
 		}
 		if page.Epoch != epoch {
 			after = 0

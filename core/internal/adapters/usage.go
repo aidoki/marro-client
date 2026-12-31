@@ -51,6 +51,8 @@ type PricedUsage struct {
 type usageSample struct {
 	id                                               string
 	model, provider                                  *string
+	speed                                            string
+	persistent                                       bool
 	estimate                                         map[string]float64
 	in, out, cacheRead, cacheWrite, reasoning, total *int64
 	at                                               *time.Time
@@ -120,6 +122,7 @@ func readUsageChecked(agent, path, native string, collect func([]usageSample)) (
 // exactly once. If processing fails, the next read must reconstruct the prefix.
 type CodexBaseline struct {
 	model, provider            *string
+	mode                       codexMode
 	cumulative, inherited      *usageSample
 	forked, haveMeta, unpriced bool
 	forkStart                  *time.Time
@@ -148,6 +151,7 @@ func usageFromReader(agent, native string, f io.Reader, collect func([]usageSamp
 func readCounters(agent, native string, f io.Reader, collect func([]usageSample), base *CodexBaseline) (TokenUsage, error) {
 	empty := TokenUsage{Method: "deduplicated", Status: "unavailable"}
 	var model, provider *string
+	var mode codexMode
 	var claudeResult map[string]any
 	var claudeParent string
 	claudeOwners := map[string]string{}
@@ -165,6 +169,7 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 	var checkpointSeq int
 	if base != nil && base.settled != nil {
 		model, provider = base.model, base.provider
+		mode = base.mode
 		cumulative, inherited = base.cumulative, base.inherited
 		forked, haveMeta, forkStart = base.forked, base.haveMeta, base.forkStart
 		settled, checkpointSeq, previousCost = base.settled, base.checkpointSeq, base.previousCost
@@ -269,7 +274,8 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 		line := scanner.Bytes()
 		// Most rollout bytes are transcript text. Avoid decoding those records.
 		if agent == "codex" && !bytes.Contains(line, []byte("token_count")) && !bytes.Contains(line, []byte("token_usage_record")) &&
-			!bytes.Contains(line, []byte("session_meta")) && (collect == nil || !bytes.Contains(line, []byte("turn_context"))) {
+			!bytes.Contains(line, []byte("session_meta")) && (collect == nil || (!bytes.Contains(line, []byte("turn_context")) &&
+			!bytes.Contains(line, []byte("thread_settings_applied")))) {
 			continue
 		}
 		row, ok := decodeLine(line)
@@ -302,28 +308,40 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 			if forkStart != nil && at != nil && at.Before(*forkStart) {
 				continue
 			}
+			if thread, _ := payload["thread_id"].(string); thread != "" && thread != native {
+				continue
+			}
+			if row["type"] == "event_msg" && payload["type"] == "thread_settings_applied" {
+				mode.settings(asMap(payload["thread_settings"]))
+				continue
+			}
 			if row["type"] == "turn_context" {
+				mode.turn(payload)
 				if v := codexTurnModel(payload); v != nil {
 					model = v
 				}
 			}
 			if row["type"] == "token_usage_record" {
-				if t, _ := payload["thread_id"].(string); t != "" && t != native {
-					continue
+				if v := trimmedBoundedString(payload, "model"); v != nil {
+					model = v
 				}
+				speed := mode.speed(payload, asMap(payload["usage"]))
 				last := codexSample(payload["usage"], at)
 				if s := last; s != nil {
+					s.speed, s.persistent = speed, mode.persistent
 					s.estimate = recordedCost(asMap(payload["usage"])["cost_usd"])
 					id, _ := payload["response_id"].(string)
 					add(id, s)
 				}
 				if s := codexSample(payload["thread_token_usage"], at); s != nil {
+					s.speed, s.persistent = speed, mode.persistent
 					s.estimate = recordedCost(asMap(payload["thread_token_usage"])["cost_usd"])
 					snapshot(s, last)
 				}
 			} else if row["type"] == "event_msg" && payload["type"] == "token_count" {
 				info := asMap(payload["info"])
 				if s := codexSample(info["total_token_usage"], at); s != nil {
+					s.speed, s.persistent = mode.speed(payload, asMap(info["last_token_usage"])), mode.persistent
 					snapshot(s, codexSample(info["last_token_usage"], at))
 				} else if codexSample(info["last_token_usage"], at) != nil {
 					unidentified = true
@@ -341,7 +359,10 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 			}
 			msg := asMap(row["message"])
 			piApplyModel(&provider, &model, msg, "model")
-			summary := row["type"] == "compaction" || row["type"] == "branch_summary"
+			// OMP writes auxiliary model calls (e.g. title generation) as
+			// separate entries. They share the message ID namespace.
+			auxiliary := row["type"] == "model_usage"
+			summary := row["type"] == "compaction" || row["type"] == "branch_summary" || auxiliary
 			if !summary && (row["type"] != "message" || msg["role"] != "assistant") {
 				continue
 			}
@@ -351,11 +372,16 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 			}
 			m := asMap(raw)
 			s := nonEmpty(&usageSample{in: jsonCount(m["input"]), out: jsonCount(m["output"]), cacheRead: jsonCount(m["cacheRead"]),
-				cacheWrite: jsonCount(m["cacheWrite"]), total: jsonCount(m["totalTokens"]), reasoning: jsonCount(m["reasoning"]), at: at})
+				cacheWrite: jsonCount(m["cacheWrite"]), total: jsonCount(m["totalTokens"]), reasoning: piReasoningTokens(m), at: at})
 			if s != nil {
 				s.estimate = recordedCost(m["cost"])
 				id, _ := row["id"].(string)
+				prevProvider, prevModel := provider, model
+				if auxiliary {
+					piApplyModel(&provider, &model, row, "model", "modelId")
+				}
 				add(id, s)
+				provider, model = prevProvider, prevModel
 			}
 		case "claude":
 			if parent := boundedString(asMap(row["forkedFrom"]), "sessionId"); parent != nil && *parent != native {
@@ -372,6 +398,12 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 			claudeResult = nil
 			claudeApplyModel(&provider, &model, row, msg)
 			if s := claudeSample(msg["usage"], at); s != nil {
+				switch asMap(msg["usage"])["speed"] {
+				case "fast":
+					s.speed = "fast"
+				case "standard":
+					s.speed = "standard"
+				}
 				s.estimate = recordedCost(row["costUSD"])
 				id, _ := msg["id"].(string)
 				claudeOwners[id], _ = row["sessionId"].(string)
@@ -409,6 +441,7 @@ func readCounters(agent, native string, f io.Reader, collect func([]usageSample)
 			base.settled = nil
 		} else {
 			base.model, base.provider = model, provider
+			base.mode = mode
 			base.cumulative, base.inherited = cumulative, inherited
 			base.forked, base.haveMeta, base.forkStart = forked, haveMeta, forkStart
 			base.settled, base.checkpointSeq, base.previousCost = settled, checkpointSeq, previousCost
@@ -449,7 +482,8 @@ func subtractUsage(value, covered usageSample) usageSample {
 	}
 	return usageSample{in: sub(value.in, covered.in), out: sub(value.out, covered.out),
 		cacheRead: sub(value.cacheRead, covered.cacheRead), cacheWrite: sub(value.cacheWrite, covered.cacheWrite),
-		reasoning: sub(value.reasoning, covered.reasoning), total: sub(value.total, covered.total), at: value.at, model: value.model, provider: value.provider}
+		reasoning: sub(value.reasoning, covered.reasoning), total: sub(value.total, covered.total), at: value.at, model: value.model, provider: value.provider,
+		speed: value.speed, persistent: value.persistent}
 }
 
 func hasNegativeUsage(s usageSample) bool {

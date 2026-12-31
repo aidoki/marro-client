@@ -19,6 +19,7 @@ import (
 	"marro/core/internal/ingest"
 	"marro/core/internal/ipc"
 	"marro/core/internal/snapshot"
+	"marro/core/internal/source"
 	"marro/core/internal/timeline"
 )
 
@@ -76,6 +77,7 @@ type Instance struct {
 	refreshMu       sync.Mutex
 	sleeping        atomic.Bool
 	lastActivityAt  atomic.Int64
+	sourceChanges   chan struct{}
 	wakeCh          chan struct{}
 	localChanges    chan struct{}
 	progressChanges chan struct{}
@@ -99,8 +101,8 @@ func LoadConfig(dataDir string) (Config, error) {
 	for _, target := range cfg.RemoteTargets {
 		a := target.Agents
 		if len(a) == 3 && a["codex"] == "~/.codex/sessions" && a["claude"] == "~/.claude/projects" && a["agy"] == "~/.gemini/antigravity-cli" {
-			a["pi"] = "~/.pi/agent/sessions"
-			a["opencode"] = "~/.local/share/opencode/opencode.db"
+			defaults := source.DefaultAgents()
+			a["pi"], a["opencode"] = defaults["pi"], defaults["opencode"]
 		}
 	}
 	return cfg, nil
@@ -211,6 +213,7 @@ func New(opts Options) (*Instance, error) {
 		disableSocket:      opts.DisableSocket,
 		externalWatcher:    opts.ExternalWatcher,
 		updatePrices:       opts.UpdatePrices,
+		sourceChanges:      make(chan struct{}, 1),
 		wakeCh:             make(chan struct{}, 1),
 		localChanges:       make(chan struct{}, 1),
 		progressChanges:    make(chan struct{}, 1),
@@ -292,6 +295,7 @@ func New(opts Options) (*Instance, error) {
 	})
 	srv.TrajectorySources = puller
 	srv.Agent.LocalReply = puller.LocalReply
+	srv.Sources = loadSources(inst)
 	srv.SetGetRoots(inst.Collector.Roots)
 	srv.SetOnIngestPaths(func(ctx context.Context, paths []string) (ipc.IngestNotifyResult, error) {
 		stats, err := inst.Collector.IngestPaths(ctx, paths)
@@ -465,6 +469,18 @@ func (d *Instance) Run(ctx context.Context) error {
 					if err := d.Store.Maintain(ctx, now, idle); err != nil && ctx.Err() == nil {
 						fmt.Fprintf(os.Stderr, "storage maintenance: %v\n", err)
 					}
+				}
+			}
+		}
+	})
+	refresh.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.sourceChanges:
+				if err := d.SyncLocalNow(ctx); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "marro: sync sources: %v\n", err)
 				}
 			}
 		}

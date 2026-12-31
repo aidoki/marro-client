@@ -65,12 +65,12 @@ func TestCatalogRefreshAndFallback(t *testing.T) {
 	for _, builder := range []*Builder{b, NewBuilder(nil, path)} {
 		p := builder.prices.Load()
 		for id, want := range map[string]float64{"test": 4, "vendor/test": 4, "private/test": 4, "another/test": 3} {
-			got, _ := p.estimateRowCost("pi", id, nil, 1000000, 1000000, 0, 0)
+			got, _ := p.estimateRowCost("pi", id, 1, nil, 1000000, 1000000, 0, 0)
 			if got == nil || *got != want {
 				t.Errorf("model %s expected %v got %v", id, want, got)
 			}
 		}
-		if got, _ := p.estimateRowCost("pi", "test", nil, 1, 1, 1, 0); got != nil {
+		if got, _ := p.estimateRowCost("pi", "test", 1, nil, 1, 1, 1, 0); got != nil {
 			t.Error("missing cache price counted as free")
 		}
 	}
@@ -79,15 +79,15 @@ func TestCatalogRefreshAndFallback(t *testing.T) {
 func TestRecordedCostAndEffortSuffix(t *testing.T) {
 	table := initialPrices("")
 	zero := 0.0
-	if got, _ := table.estimateRowCost("pi", "unknown", &zero, 100, 0, 0, 0); got == nil || *got != 0 {
+	if got, _ := table.estimateRowCost("pi", "unknown", 1, &zero, 100, 0, 0, 0); got == nil || *got != 0 {
 		t.Error("free recorded cost ignored")
 	}
 	for _, model := range []string{"gemini-4-neon-minimal", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-max"} {
-		if got, _ := table.estimateRowCost("agy", model, nil, 1000000, 0, 1000000, 0); got == nil || *got != 3.15 {
+		if got, _ := table.estimateRowCost("agy", model, 1, nil, 1000000, 0, 1000000, 0); got == nil || *got != 3.15 {
 			t.Errorf("effort suffix not resolved for %s: got %v", model, got)
 		}
 	}
-	if got, _ := table.estimateRowCost("codex", "gpt-5-unlisted", nil, 100, 0, 0, 0); got != nil {
+	if got, _ := table.estimateRowCost("codex", "gpt-5-unlisted", 1, nil, 100, 0, 0, 0); got != nil {
 		t.Error("unknown model was priced")
 	}
 }

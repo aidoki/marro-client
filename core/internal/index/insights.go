@@ -45,7 +45,7 @@ func (s *Store) FilteredInsights(ctx context.Context, filter SessionFilter) ([]S
 	for rows.Next() {
 		var r SessionListing
 		var body []byte
-		if err := rows.Scan(&r.ID, &r.Host, &r.Agent, &r.Title, &r.Project, &r.Branch, &r.Model, &r.Outcome, &r.Parent, &r.Subagent, &r.Started, &r.Updated, &r.Role, &r.Trigger, &r.Hidden, &body); err != nil {
+		if err := rows.Scan(r.scanFields(&r.Hidden, &body)...); err != nil {
 			return nil, err
 		}
 		var data insightData
@@ -137,7 +137,7 @@ func (s *Store) rebuildInsights(ctx context.Context, out []SessionListing, indic
 
 func aggregateUsage(ctx context.Context, tx *sql.Tx, ids string, pending map[string]*insightAccumulator) error {
 	rows, err := tx.QueryContext(ctx, `SELECT session_id,COALESCE(CASE WHEN ts>0 THEN date(ts/1000.0,'unixepoch') END,'') day,
- SUM(`+eventCountSQL+`),SUM(`+EventTokensSQL+`),SUM(cache_read_tokens),SUM(`+uncachedInputSQL+`),
+ SUM(`+EventCountSQL+`),SUM(`+EventTokensSQL+`),SUM(cache_read_tokens),SUM(`+uncachedInputSQL+`),
  SUM(`+plainOutputSQL+`),SUM(cache_write_tokens),SUM(reasoning_tokens)
  FROM usage_events WHERE session_id IN (SELECT value FROM json_each(?))
  GROUP BY session_id,day`, ids)

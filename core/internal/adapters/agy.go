@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"marro/core/internal/source"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -58,8 +60,9 @@ func agyExpandPath(path string) string {
 	return path
 }
 
-// Roots returns the candidate Antigravity app-data directories in priority order.
-func (a Agy) Roots() []string {
+// CollectionRoots watches the parent of Orca's per-run directories so a new
+// run is discoverable before the next full scan.
+func (a Agy) CollectionRoots() []string {
 	if a.Root != "" {
 		return []string{agyExpandPath(a.Root)}
 	}
@@ -68,33 +71,25 @@ func (a Agy) Roots() []string {
 			return []string{agyExpandPath(root)}
 		}
 	}
-	primary := filepath.Join(home(), ".gemini", "antigravity-cli")
-	secondary := filepath.Join(home(), ".gemini", "antigravity")
-	roots := []string{primary}
-	if info, err := os.Stat(secondary); err == nil && info.IsDir() {
-		roots = append(roots, secondary)
-	}
-	roots = append(roots, agyT3Roots(home())...)
-	return roots
+	return source.Paths(home(), source.Agy, source.T3, source.OrcaAgy)
 }
 
-func agyT3Roots(homeDir string) []string {
-	base := filepath.Join(homeDir, ".t3", "userdata", "providers", "antigravity")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
+// Roots returns app-data directories suitable for direct metadata lookup.
+func (a Agy) Roots() []string {
+	var roots []string
+	for _, root := range a.CollectionRoots() {
+		if filepath.Base(root) != "agy-sessions" {
+			roots = append(roots, root)
 			continue
 		}
-		acpDir := filepath.Join(base, entry.Name(), "antigravity-acp")
-		if info, err := os.Stat(acpDir); err == nil && info.IsDir() {
-			out = append(out, acpDir)
+		entries, _ := os.ReadDir(root)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				roots = append(roots, filepath.Join(root, entry.Name()))
+			}
 		}
 	}
-	return out
+	return roots
 }
 
 func agyBrainRoot(appRoot string) string {
@@ -161,7 +156,7 @@ func agyReadMetadata(appRoot string) map[string]agyMeta {
 	return meta
 }
 
-func agyOpenReadOnlySQLite(path string) (*sql.DB, error) {
+func openReadOnlySQLite(path string) (*sql.DB, error) {
 	uriPath := filepath.ToSlash(path)
 	if !strings.HasPrefix(uriPath, "/") {
 		uriPath = "/" + uriPath
@@ -196,7 +191,7 @@ func agyReadSummariesDB(dbPath string, out map[string]agyMeta) {
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	db, err := agyOpenReadOnlySQLite(dbPath)
+	db, err := openReadOnlySQLite(dbPath)
 	if err != nil {
 		return
 	}
@@ -426,7 +421,7 @@ func agyReadSessionMeta(sourcePath, native string) agyMeta {
 	var m agyMeta
 	dbPath := filepath.Join(appRoot, "conversation_summaries.db")
 	if info, err := os.Stat(dbPath); err == nil && info.Mode().IsRegular() {
-		if db, err := agyOpenReadOnlySQLite(dbPath); err == nil {
+		if db, err := openReadOnlySQLite(dbPath); err == nil {
 			defer db.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()

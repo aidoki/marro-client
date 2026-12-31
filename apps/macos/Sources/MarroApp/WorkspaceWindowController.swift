@@ -469,18 +469,8 @@ private struct UsageWorkspaceView: View {
 
                         // Breakdown + Model & Project Rankings
                         HStack(alignment: .top, spacing: 14) {
-                            rankingCard(
-                                title: L("模型分布"),
-                                rows: (rep.models ?? []).map { m in
-                                    (m.model, "\(MarroFormat.tokens(m.tokens)) · \(MarroFormat.usd(m.costUSD))", Double(m.tokens))
-                                }
-                            )
-                            rankingCard(
-                                title: L("项目分布"),
-                                rows: (rep.projects ?? []).map { p in
-                                    ((p.project as NSString).lastPathComponent, L("%@ 会话 · %@", p.sessions, MarroFormat.tokens(p.tokens)), Double(p.tokens))
-                                }
-                            )
+                            UsageRankingCard(models: rep.models ?? [])
+                            UsageRankingCard(projects: rep.projects ?? [])
                         }
                     }
                     .padding(20)
@@ -518,36 +508,6 @@ private struct UsageWorkspaceView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func rankingCard(title: String, rows: [(String, String, Double)]) -> some View {
-        let peak = rows.map(\.2).max() ?? 1
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            if rows.isEmpty {
-                Text(L("暂无数据")).font(.caption).foregroundStyle(.secondary)
-            } else {
-                ForEach(Array(rows.prefix(8).enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(row.0).font(.caption.weight(.medium)).lineLimit(1)
-                            Spacer()
-                            Text(row.1).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                                .lineLimit(1).layoutPriority(1)
-                        }
-                        GeometryReader { geo in
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(Color.accentColor.opacity(0.75))
-                                .frame(width: max(4, geo.size.width * CGFloat(peak > 0 ? row.2 / peak : 0)))
-                        }
-                        .frame(height: 4)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -1233,6 +1193,7 @@ private struct SettingsWorkspaceView: View {
     @ObservedObject var coreManager: CoreProcessManager
     @ObservedObject var cache: SnapshotCache
     @State private var config = DaemonConfig()
+    @State private var defaultAgents: [String: String] = [:]
     @State private var newHostID = ""
     @State private var newSSHAlias = ""
     @State private var aliases: [String] = []
@@ -1283,6 +1244,7 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 LabeledContent(L("数据目录"), value: UnixSocketClient.defaultDataDir())
+                SessionSourceSettings(client: client)
             }
 
             MCPSettings(client: client, hostIDs: config.remoteTargets.map(\.hostID))
@@ -1361,20 +1323,14 @@ private struct SettingsWorkspaceView: View {
                             hostID: id,
                             label: id,
                             sshAlias: alias,
-                            agents: [
-                                "codex": "~/.codex/sessions",
-                                "claude": "~/.claude/projects",
-                                "agy": "~/.gemini/antigravity-cli",
-                                "pi": "~/.pi/agent/sessions",
-                                "opencode": "~/.local/share/opencode/opencode.db",
-                            ],
+                            agents: defaultAgents,
                             discoverSources: true
                         )
                         var next = config
                         next.remoteTargets.append(candidate)
                         Task { await save(next, clearInputsOnSuccess: true) }
                     }
-                    .disabled(alias.isEmpty || !configLoaded || saving)
+                    .disabled(alias.isEmpty || defaultAgents.isEmpty || !configLoaded || saving)
                 }
                 if let saveNotice {
                     Text(saveNotice).font(.caption).foregroundStyle(.green)
@@ -1392,6 +1348,7 @@ private struct SettingsWorkspaceView: View {
                 config = try await client.fetchConfig()
                 configLoaded = true
                 cache.reloadFromDisk()
+                defaultAgents = try await client.sourceSettings().defaultAgents
             }
             catch { saveError = L("无法读取配置：") + error.localizedDescription }
         }

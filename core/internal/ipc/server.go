@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +38,7 @@ type IngestNotifyResult struct {
 
 // Server exposes the minimal Unix Domain Socket API consumed by native UI shells and CLI.
 type Server struct {
+	Sources           SourceManager
 	Agent             *agentapi.Service
 	TrajectorySources *ingest.SSHPuller
 	store             *index.Store
@@ -116,6 +119,10 @@ func NewServer(store *index.Store, tl *timeline.Engine, br *briefing.Generator, 
 	mux.HandleFunc("POST /v1/tasks/override", s.handleTaskOverride)
 	mux.HandleFunc("POST /v1/presence", s.handlePresence)
 	mux.HandleFunc("POST /v1/ingest/notify", s.handleIngestNotify)
+	mux.HandleFunc("GET /v1/sources", s.handleSources)
+	mux.HandleFunc("POST /v1/sources/validate", s.handleSources)
+	mux.HandleFunc("POST /v1/sources/preview", s.handleSources)
+	mux.HandleFunc("PUT /v1/sources", s.handleSources)
 	mux.HandleFunc("GET /v1/roots", s.handleGetRoots)
 	mux.HandleFunc("GET /v1/roots/active", s.handleActiveFiles)
 	mux.HandleFunc("GET /v1/config", s.handleGetConfig)
@@ -496,6 +503,10 @@ func (s *Server) handleIngestNotify(w http.ResponseWriter, r *http.Request) {
 // Seed the bounded file watches when a CLI already has its log open.
 // FSEvents discovers new files. Never hand out SSH cursors or archives.
 func (s *Server) handleActiveFiles(w http.ResponseWriter, r *http.Request) {
+	var roots []string
+	if s.getRootsFn != nil {
+		roots = s.getRootsFn()
+	}
 	rows, err := s.store.DB().QueryContext(r.Context(), `
 SELECT source_path, source_kind FROM source_cursors
 WHERE host_id = 'local' AND status = 'active' AND source_kind IN ('jsonl','sqlite')
@@ -511,6 +522,9 @@ ORDER BY MAX(mtime_ns, wal_mtime_ns) DESC LIMIT 16`)
 		if err := rows.Scan(&path, &kind); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if s.getRootsFn != nil && !slices.ContainsFunc(roots, func(root string) bool { return root == path || strings.HasPrefix(path, root+"/") }) {
+			continue
 		}
 		paths = append(paths, path)
 		if kind == "sqlite" {

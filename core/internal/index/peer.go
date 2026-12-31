@@ -90,7 +90,7 @@ func (roots PeerSources) contains(s SessionRow) bool {
 		if !filepath.IsAbs(root) {
 			continue
 		}
-		if s.Agent == "opencode" {
+		if s.Agent == "opencode" || filepath.Base(root) == "agent-session-domain.db" {
 			if path == root {
 				return true
 			}

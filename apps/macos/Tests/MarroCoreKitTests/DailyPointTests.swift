@@ -98,3 +98,38 @@ import Testing
     #expect(trend.peak(.tokens)?.isWeekend == true)
     #expect(trend.peak(.cost) == nil)
 }
+
+@Test func modelModesDecodeOldReportsAndPreserveUnknownCosts() throws {
+    let data = Data(#"""
+    [
+      {"model":"old","tokens":24,"cost_usd":1.25,"sessions":1},
+      {"model":"mixed","tokens":42,"cost_usd":0,"sessions":1,"modes":[
+        {"speed":"base","tokens":12,"cost_usd":0},
+        {"speed":"fast","tokens":30,"cost_usd":null},
+        {"speed":"ultrafast","tokens":null,"cost_usd":0}
+      ]}
+    ]
+    """#.utf8)
+    let models = try JSONDecoder().decode([ModelRankItem].self, from: data)
+    #expect(models.first?.modes == nil)
+    let modes = try #require(models.last?.modes)
+    #expect(modes.map(\.id) == ["base", "fast", "ultrafast"])
+    #expect(modes.compactMap(\.tokens).reduce(0, +) == models.last?.tokens)
+    #expect(MarroFormat.usd(modes[0].costUSD) == "$0.00")
+    #expect(MarroFormat.usd(modes[1].costUSD) == "—")
+    #expect(MarroFormat.tokens(modes[2].tokens) == "—")
+}
+
+@Test func projectRankingAcceptsLegacyMissingAndRecordedCosts() throws {
+    let data = Data(#"""
+    [
+      {"project":"/a","sessions":1,"tokens":100},
+      {"project":"/b","sessions":1,"tokens":100,"cost_usd":null},
+      {"project":"/c","sessions":3,"tokens":300,"cost_usd":0},
+      {"project":"/d","sessions":1,"tokens":500,"cost_usd":2.125}
+    ]
+    """#.utf8)
+    let projects = try JSONDecoder().decode([ProjectRankItem].self, from: data)
+    #expect(projects.map(\.costUSD) == [nil, nil, 0, 2.125])
+    #expect(projects.map(\.sessions) == [1, 1, 3, 1])
+}

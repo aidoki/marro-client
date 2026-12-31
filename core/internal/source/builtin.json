@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "sources": [
+    {"id":"codex.sessions", "client":"Codex", "format":"codex.v1", "roots":["~/.codex/sessions"]},
+    {"id":"claude.sessions", "client":"Claude Code", "format":"claude.v1", "roots":["~/.claude/projects"]},
+    {"id":"opencode.database", "client":"OpenCode", "format":"opencode.sqlite.v1", "roots":["~/.local/share/opencode/opencode.db"]},
+    {"id":"pi.sessions", "client":"Pi", "format":"pi.v1", "roots":["~/.pi/agent/sessions"]},
+    {"id":"agy.sessions", "client":"Antigravity", "format":"agy.v1", "roots":["~/.gemini/antigravity-cli","~/.gemini/antigravity"]},
+    {"id":"t3.agy", "client":"T3 Code", "format":"agy.t3.v1", "roots":["~/.t3/userdata/providers/antigravity"]},
+    {"id":"omp.sessions", "client":"OMP", "format":"pi.omp.v1", "roots":["~/.omp/agent/sessions"]},
+    {"id":"orca.accounts", "client":"Orca", "format":"codex.accounts.v1", "roots":["~/Library/Application Support/orca/codex-accounts","~/.orca/codex-accounts"]},
+    {"id":"orca.counters", "client":"Orca", "format":"codex.counters.v1", "roots":["~/Library/Application Support/orca/background-run-usage/codex","~/.orca/background-run-usage/codex"]},
+    {"id":"orca.codex", "client":"Orca", "format":"codex.orca.v1", "roots":["~/Library/Application Support/orca/agent-session-domain.db","~/.orca/agent-session-domain.db"]},
+    {"id":"orca.pi", "client":"Orca", "format":"pi.orca.v1", "roots":["~/Library/Application Support/orca/agent-session-domain.db","~/.orca/agent-session-domain.db"]},
+    {"id":"orca.agy", "client":"Orca", "format":"agy.orca.v1", "roots":["~/Library/Application Support/orca/agy-sessions","~/.orca/agy-sessions"]}
+  ]
+}

@@ -351,52 +351,51 @@ struct MarroCoreKitTests {
         Issue.record("Dropped FSEvents flag did not trigger full rescan")
     }
 
-    @Test func defaultHarnessRootsPiAndOpenCode() {
-        var env = ["HOME": "/Users/test"]
-        let defaults = FSEventsBridge.defaultHarnessRoots(env: env)
-        #expect(defaults.contains("/Users/test/.pi/agent/sessions"))
-        #expect(defaults.contains("/Users/test/.local/share/opencode"))
-
-        env["PI_CODING_AGENT_DIR"] = "/custom/pi"
-        env["XDG_DATA_HOME"] = "/custom/data"
-        let native = FSEventsBridge.defaultHarnessRoots(env: env)
-        #expect(native.contains("/custom/pi/sessions"))
-        #expect(native.contains("/custom/data/opencode"))
-
-        env["MARRO_PI_HOME"] = "/override/sessions"
-        env["MARRO_OPENCODE_DB"] = "/override/open/custom.db"
-        let overrides = FSEventsBridge.defaultHarnessRoots(env: env)
-        #expect(overrides.contains("/override/sessions"))
-        #expect(overrides.contains("/override/open"))
-        #expect(!overrides.contains("/custom/pi/sessions"))
-        #expect(!overrides.contains("/custom/data/opencode"))
+    @Test func sourceUpdatesPreserveOtherBindingsAndFieldMappings() throws {
+        let raw = #"{"schema":1,"sources":[{"id":"sky","client":"Sky","format":"jsonl.v1","namespace":"sky","roots":["~/sky"],"match":"*.log","usage":"event","fields":{"session_id":"chat.id","event_id":"key","timestamp":"ts","total":"n"}},{"id":"b","client":"B","format":"pi.v1","roots":["~/b"],"host_id":"box"}]}"#
+        let catalog = try JSONDecoder().decode(SourceCatalog.self, from: Data(raw.utf8))
+        let edit = try JSONDecoder().decode(SourceCatalog.self, from: Data(raw.replacingOccurrences(of: "~/sky", with: "~/sky2").utf8))
+        let merged = catalog.merging([edit.sources[0]])
+        #expect(merged.sources.count == 2)
+        #expect(merged.sources[0].roots == ["~/sky2"])
+        #expect(merged.sources[0].fields?["session_id"] == "chat.id")
+        #expect(merged.sources[1].hostID == "box")
+        #expect(try JSONDecoder().decode(SourceCatalog.self, from: JSONEncoder().encode(merged)) == edit)
+        #expect(MarroFormat.agentDisplayName("custom-sky") == "sky")
     }
 
-    @Test func defaultHarnessRootsSupportsAntigravityHomeAndPriority() {
-        let rootsA = FSEventsBridge.defaultHarnessRoots(env: [
-            "HOME": "/Users/test",
-            "ANTIGRAVITY_HOME": "/custom/antigravity",
-        ])
-        #expect(rootsA.contains("/custom/antigravity"))
-
-        let rootsB = FSEventsBridge.defaultHarnessRoots(env: [
-            "HOME": "/Users/test",
-            "MARRO_AGY_HOME": "/override/agy",
-            "ANTIGRAVITY_HOME": "/custom/antigravity",
-        ])
-        #expect(rootsB.contains("/override/agy"))
-        #expect(!rootsB.contains("/custom/antigravity"))
+    @Test func fsEventsBridgeIncludesOrcaWALOnlyForRegisteredJournal() async throws {
+        let journal = FSEventsBridge.canonicalPath("/tmp/marro-\(UUID().uuidString)/.orca/agent-session-domain.db")
+        let recorder = DeliveryRecorder()
+        let bridge = FSEventsBridge(roots: [journal], debounceInterval: 0.03, maxWaitInterval: 0.1) { paths, rescan in
+            try recorder.handle(paths: paths, fullRescan: rescan)
+        }
+        defer { bridge.stop() }
+        bridge.enqueue([journal + "-wal", journal + "-shm", journal + ".other"])
+        for _ in 0..<40 where recorder.snapshot().isEmpty {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(recorder.snapshot().flatMap { $0.0 } == [journal + "-wal"])
     }
 
-    @Test func defaultHarnessRootsDiscoversT3CodeAntigravityProviders() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("marro-t3-agy-\(UUID().uuidString)")
-        let providersDir = tmp.appendingPathComponent(".t3/userdata/providers/antigravity")
-        let acpDir = providersDir.appendingPathComponent("abc123/antigravity-acp")
-        try FileManager.default.createDirectory(at: acpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        let roots = FSEventsBridge.defaultHarnessRoots(env: ["HOME": tmp.path])
-        #expect(roots.contains(providersDir.path))
+    @Test func bridgeUsesOnlyCurrentCoreRootsForNonstandardFiles() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = FSEventsBridge.canonicalPath(dir.path)
+        let recorder = DeliveryRecorder()
+        let bridge = FSEventsBridge(roots: [], debounceInterval: 0.03, maxWaitInterval: 0.1) { paths, rescan in
+            try recorder.handle(paths: paths, fullRescan: rescan)
+        }
+        defer { bridge.stop() }
+        bridge.updateRoots([path + "/old"])
+        bridge.updateRoots([path + "/added"])
+        for _ in 0..<40 where recorder.snapshot().isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(recorder.snapshot().contains { $0.1 })
+        let newPath = path + "/added/test.events.ndjson"
+        bridge.enqueue([path + "/old/wrong.log", newPath, path + "/added-sibling/skip.log"])
+        for _ in 0..<40 where recorder.snapshot().flatMap({ $0.0 }).isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(recorder.snapshot().flatMap { $0.0 } == [newPath])
     }
 
     @Test @MainActor func coreProcessManagerCrashLoopBackoffEscalatesAndCaps() async throws {
@@ -740,7 +739,49 @@ struct MarroCoreKitTests {
         // 13. Verify presence unlock auto-creates canonical morning briefing.
         try await client.sendPresence(event: "wake")
 
-        // 14. Verify graceful SIGTERM shutdown removes core.sock.
+        // 14. A new client with its own file extension and field names needs
+        // only a data file. Exercise the native IPC, watcher and real parser.
+        let custom = baseDir.appendingPathComponent("Meteor Data")
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        let catalog = try await client.sourceSettings()
+        #expect(catalog.catalog.sources.isEmpty)
+        #expect(catalog.defaultAgents["pi"] == "~/.pi/agent/sessions")
+        let rules = #"{"schema":1,"sources":[{"id":"meteor","client":"Meteor","format":"jsonl.v1","namespace":"meteor","roots":["\#(custom.path)"],"match":"*.events.ndjson","usage":"event","fields":{"session_id":"chat.id","event_id":"key","timestamp":"ts","role":"role","text":"body","input":"meter.in","output":"meter.out"}}]}"#
+        let next = try await client.validateSourceDocument(Data(rules.utf8))
+        let entry = #"{"chat":{"id":"m1"},"key":"a1","ts":"\#(nowISO)","role":"user","body":"Meteor sample","meter":{"in":13,"out":2}}"# + "\n"
+        let log = custom.appendingPathComponent("other.events.ndjson")
+        try Data((entry + entry).utf8).write(to: log)
+        let preview = try await client.previewSources(next)
+        #expect(preview.files == 1 && preview.new == 1 && preview.errors == 0)
+        #expect(try await client.sourceSettings().catalog == catalog.catalog)
+        #expect(!(try await client.fetchEffectiveRoots()).contains(custom.path))
+        try await client.saveSources(next)
+        let withSource = try await client.fetchEffectiveRoots()
+        #expect(withSource.contains(custom.path))
+        #expect(try await client.sourceSettings().previous == catalog.catalog)
+        bridge.updateRoots(withSource)
+        try await client.syncNow(scope: "local")
+        let first = try await client.fetchSession(id: "custom-meteor:m1")
+        #expect(first.records?.count == 1)
+        #expect(first.records?.first?.Content == "Meteor sample")
+        #expect(first.session.InputTokens == 13 && first.session.OutputTokens == 2)
+        let added = entry.replacingOccurrences(of: "a1", with: "a2")
+        try Data((entry + added).utf8).write(to: log, options: .atomic)
+        let changedDeadline = Date().addingTimeInterval(4)
+        while Date() < changedDeadline {
+            if try await client.fetchSession(id: "custom-meteor:m1").records?.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let changed = try await client.fetchSession(id: "custom-meteor:m1")
+        #expect(changed.records?.count == 2)
+        #expect(changed.session.InputTokens == 26)
+        try await client.saveSources(catalog.catalog)
+        bridge.updateRoots(try await client.fetchEffectiveRoots())
+        let ignored = try await client.notifyIngestPaths([log.path])
+        #expect(ignored.filesUpdated == 0)
+        #expect(try await client.fetchSession(id: "custom-meteor:m1").session.InputTokens == 26)
+
+        // 15. Verify graceful SIGTERM shutdown removes core.sock.
         proc.terminate()
         proc.waitUntilExit()
         #expect(proc.terminationStatus == 0)

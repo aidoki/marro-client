@@ -2,12 +2,15 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"marro/core/internal/adapters"
 	"marro/core/internal/index"
+	"marro/core/internal/source"
 )
 
 func codexArchiveRoot(root string) string {
@@ -21,8 +24,11 @@ func codexArchive(path string) bool {
 	return strings.Contains(filepath.ToSlash(path), "/archived_sessions/") || strings.HasSuffix(path, ".jsonl.zst")
 }
 
-// Prefer live JSONL over compressed copies, and either over archived_sessions.
+// All native rollouts take precedence over Orca's counters-only copy.
 func codexPriority(path string) int {
+	if adapters.IsOrcaUsage(path) {
+		return 3
+	}
 	if strings.Contains(filepath.ToSlash(path), "/archived_sessions/") {
 		return 2
 	}
@@ -32,26 +38,8 @@ func codexPriority(path string) int {
 	return 1
 }
 
-func preferredRollouts[T any](files []T, path func(T) string) []T {
-	byID := map[string]int{}
-	out := files[:0]
-	for _, f := range files {
-		name := path(f)
-		native := adapters.NativeIDFromPath("codex", name)
-		if i, ok := byID[native]; ok {
-			if codexPriority(name) < codexPriority(path(out[i])) {
-				out[i] = f
-			}
-			continue
-		}
-		byID[native] = len(out)
-		out = append(out, f)
-	}
-	return out
-}
-
 // Archives are reporting sources only. Do not import transcript text into FTS.
-func (c *Collector) ingestCodexArchive(ctx context.Context, path string, cur index.SourceCursor, info os.FileInfo) (bool, int, int, error) {
+func (c *Collector) ingestCodexArchive(ctx context.Context, path string, cur index.SourceCursor, info os.FileInfo, replace bool, spec *source.Definition) (bool, int, int, error) {
 	summary, err := adapters.ReadCodexArchiveSummary(path)
 	if err != nil {
 		return false, 0, 0, err
@@ -61,24 +49,22 @@ func (c *Collector) ingestCodexArchive(ctx context.Context, path string, cur ind
 	}
 	native := adapters.NativeIDFromPath("codex", cur.SourcePath)
 	id := adapters.MakeHostID("codex", cur.HostID, native)
-	if cur.HostID == "local" {
-		existing, err := c.store.GetSession(ctx, id)
-		if err != nil {
-			return false, 0, 0, err
+	var token string
+	if spec.Revision() != "" {
+		if summary.ID != adapters.MakeID("codex", native) {
+			return false, 0, 0, permanentFileError{fmt.Errorf("mismatched Codex archive ID")}
 		}
-		if existing != nil && codexPriority(existing.SourcePath) < codexPriority(cur.SourcePath) {
-			if _, err := os.Stat(existing.SourcePath); err == nil {
-				return false, 0, 0, nil
-			}
-		}
+		raw, _ := json.Marshal(cursorState{Reader: spec.Revision()})
+		token = string(raw)
 	}
 	facts, err := adapters.ExtractUsageFacts("codex", path, native, info.ModTime())
 	if err != nil {
 		return false, 0, 0, err
 	}
-	batch := buildIngestBatch(cur.HostID, "codex", native, id, cur.SourcePath, cur.Inode, "archive", info.Size(), info.Size(), info.ModTime().UnixNano(), 0, "", 0, &adapters.Session{Summary: *summary}, info.ModTime())
+	batch := buildIngestBatch(cur.HostID, "codex", native, id, cur.SourcePath, cur.Inode, "archive", info.Size(), info.Size(), info.ModTime().UnixNano(), 0, token, 0, &adapters.Session{Summary: *summary}, info.ModTime())
 	c.appendUsage(&batch, id, cur.HostID, "codex", facts)
 	batch.ReplaceUsageFor = id
+	batch.ReplaceSessionData = replace
 	if err := c.store.IngestBatch(ctx, batch); err != nil {
 		return false, 0, 0, err
 	}

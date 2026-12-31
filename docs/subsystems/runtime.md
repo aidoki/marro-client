@@ -26,9 +26,13 @@ Only local projects qualify for indexed message matching, briefs and usage. Brie
 
 The dashboard uses daily points for all other ranges, including `days=0` with only one day of history. Short share requests with `share=1` keep their separate `hourly` comparison data. [Usage endpoint tests](../../core/internal/ipc/usage_models_test.go)
 
-## Recent model rankings in Toolbox
+## Model usage and rankings
 
 The [usage endpoint](../../core/internal/ipc/server.go) returns up to 12 models by default. `GET /v1/usage?days=7&models=all` includes every model in the selected usage window. Existing host and agent filters still apply. [IPC coverage](../../core/internal/ipc/usage_models_test.go)
+
+For models with multiple speeds in the selected range, `models[].modes` contains each speed’s `speed`, `tokens` and `cost_usd`. The [report](../../core/internal/snapshot/snapshot.go) groups indexed usage by speed independently of the [price multiplier](model-pricing.md). `base` includes standard and unrecorded speeds. Values can be null when unavailable. The mode rows partition the model total and carry no session counts. The [dashboard](../../apps/macos/Sources/MarroApp/UsageRankingCard.swift) can display older reports without this field. [Aggregation and filter tests](../../core/internal/snapshot/speed_test.go)
+
+`projects[].tokens` and `projects[].cost_usd` use the [filtered usage records](../../core/internal/snapshot/snapshot.go) for the same dates, host and tool. Costs are calculated per project, tool, model and rate, keeping recorded USD charges separate from estimates. Each session with activity or usage in the window counts once per project. Only known charges and estimates contribute to cost, which is null when all are unknown. Projects are grouped by repository root with the working directory as fallback. [Project window tests](../../core/internal/snapshot/windows_test.go)
 
 [Toolbox](../../apps/macos/Sources/MarroApp/ToolboxRankings.swift) reads this list only on a manual check or refresh and skips the external request when there are no known model names. The [leaderboard client](../../apps/macos/Sources/MarroCoreKit/LeaderboardSource.swift) requests complete pages independently of local usage, with an ephemeral session and redirects disabled. Arena ranks come from its published overall snapshots. Artificial Analysis requests use the key holder’s own free-tier endpoint access. Marro orders scored entries locally before [matching identifiers](../../apps/macos/Sources/MarroCoreKit/ModelRankings.swift) and keeps the raw index values out of the result. [Ranking tests](../../apps/macos/Tests/MarroCoreKitTests/ModelRankingsTests.swift)
 

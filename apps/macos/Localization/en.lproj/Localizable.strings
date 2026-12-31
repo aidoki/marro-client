@@ -200,8 +200,6 @@
 "仅在此操作后由系统确认读取权限。后台查询不会要求输入密码。" = "Only this action requests permission. Background checks never prompt for a password.";
 "配置密钥…" = "Set API Key…";
 " 重置" = " reset";
-"接入 Claude Code 状态栏" = "Connect Claude Code status line";
-"登录 Claude Code 后，在 settings.json 的 statusLine.command 原命令前加上下列管道。继续使用 Claude 时即可读取额度，只缓存比例和重置时间。" = "Sign in to Claude Code. In settings.json, prepend this pipeline to statusLine.command. Marro caches only percentages and reset times as you use Claude.";
 "密钥保存在本机钥匙串，优先于环境变量和 OpenCode 配置。仅用于查询该服务商的账户。" = "The key stays in this Mac’s Keychain and overrides environment variables and OpenCode settings. It’s used only for this provider’s account.";
 "输入新密钥以替换" = "Enter a replacement key";
 "环境变量  " = "Environment variable  ";
@@ -1175,3 +1173,45 @@
 "在终端运行命令，将 Marro 添加到 Codex 的用户配置。然后开启新会话。" = "Run this command in Terminal to add Marro to your Codex user configuration. Then start a new session.";
 "在项目目录中运行命令，仅为当前项目接入 Claude Code。然后开启新会话。" = "Run this command in the project directory to connect Claude Code for this project only. Then start a new session.";
 "将下方的 marro 条目合并到客户端的 mcpServers 配置中，保留其他服务。" = "Add the marro entry below to your client’s mcpServers configuration. Keep any other servers in place.";
+
+"会话标签跟随最近一次用量。费用按每条记录的档位估算，优先采用服务商返回的金额。" = "Session badges reflect the latest usage. Each estimate uses the speed for that record. Provider-reported charges take precedence.";
+"持续模式可能使用更多 Token，估算费用不另加倍率。" = "Persistent mode can use more tokens. It has no separate cost multiplier.";
+
+/* Session sources */
+"请检查来源规则或目录。" = "Check the source rules or folder.";
+"会话来源" = "Session Sources";
+"来源规则无效，已继续使用可用的规则。" = "Some source rules are invalid. Marro is using the last available rules.";
+"查看本机采集目录" = "View local source folders";
+"移除…" = "Remove…";
+"会话格式" = "Session format";
+"添加文件夹…" = "Add Folder…";
+"导入规则…" = "Import Rules…";
+"恢复上一版规则…" = "Restore Previous Rules…";
+"可为其他客户端选择已有的会话格式，或导入 JSON 规则。移除来源会停止采集，并保留历史统计。" = "Choose a supported format for another client or import JSON rules. Removing a source stops collection and keeps historical usage.";
+"这些规则已在使用中。" = "These rules are already in use.";
+"选择保存会话日志的文件夹。Marro 也会查找其中的子文件夹。" = "Choose a folder containing session logs. Marro also checks its subfolders.";
+"选择来源规则。相同 ID 的规则会更新，其他来源保持不变。" = "Choose a source file. Rules with matching IDs will be updated. Other sources will stay unchanged.";
+"确认会话来源" = "Confirm Session Sources";
+"添加或更新" = "Add or Update";
+"停止采集并保留历史统计" = "Stop Collecting and Keep Historical Usage";
+"无法识别 %@ 个文件，无法访问 %@ 个目录。已有统计会保留。" = "Unreadable files (%@) and unavailable folders (%@) will keep their previous usage.";
+"%@ 个远端目录未预览。" = "Remote folders excluded from preview (%@).";
+"预览" = "Preview";
+"应用规则" = "Apply Rules";
+"规则已更改，请取消后重新打开设置。" = "Rules have changed. Cancel and reopen Settings.";
+"预览会读取新增或变更的本机文件夹及其子文件夹，不会写入统计。" = "Preview reads new or changed local folders and their subfolders without saving usage.";
+"预览不会连接远端主机。应用后，只有通过 SSH 直读文件时才会使用这些远端规则。" = "Preview won’t contact remote hosts. Once applied, these remote rules are used only when reading files directly over SSH.";
+"本机预览" = "Local Preview";
+"文件" = "Files";
+"新增会话" = "New sessions";
+"重复" = "Duplicates";
+"替换" = "Replaced";
+"缺少用量" = "No usage";
+"检查规则" = "Check Rules";
+"为查找会话，macOS 可能会询问是否允许 Marro 访问相关文件夹。" = "macOS may ask to let Marro access folders where your AI tools save sessions.";
+
+"按速度查看 Token 和费用" = "View tokens and cost by speed";
+"基础档" = "Base";
+"包括标准模式和未记录速度的用量。" = "Includes standard usage and usage with no recorded speed.";
+"已展开" = "Expanded";
+"已折叠" = "Collapsed";
